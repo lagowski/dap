@@ -294,3 +294,56 @@ async def test_structured_shape_is_consistent_across_outcomes(
     missing_cmd = await adapter.execute(_task())
     assert missing_cmd.structured is not None
     assert set(missing_cmd.structured.keys()) == expected_keys
+
+
+# ---------------------------------------------------------------------------
+# Bundle regression tests — issue #223
+# ---------------------------------------------------------------------------
+
+import json
+
+_BUNDLES_DIR = (
+    Path(__file__).resolve().parents[2]
+    / "packages"
+    / "cortex"
+    / "src"
+    / "cortex"
+    / "dap_bundles"
+)
+
+
+def _load_bundle(name: str) -> dict:
+    return json.loads((_BUNDLES_DIR / name).read_text())
+
+
+def test_phase2_bundle_git_branch_omits_explicit_shell() -> None:
+    bundle = _load_bundle("cortex-phase2.pipeline-bundle.json")
+    rc = bundle["bundled_agents"]["cx_p2_git_branch"]["runtime_config"]
+    assert "shell" not in rc, (
+        "cx_p2_git_branch should not hard-code a shell — "
+        "let BashAdapter._resolve_shell handle it"
+    )
+
+
+def test_full_bundle_git_branch_omits_explicit_shell() -> None:
+    bundle = _load_bundle("cortex-full.pipeline-bundle.json")
+    rc = bundle["bundled_agents"]["cx_p2_git_branch"]["runtime_config"]
+    assert "shell" not in rc, (
+        "cx_p2_git_branch should not hard-code a shell — "
+        "let BashAdapter._resolve_shell handle it"
+    )
+
+
+def test_git_branch_prompt_is_posix_sh_compatible() -> None:
+    """Ensure the git-branch prompt uses only POSIX-safe commands."""
+    bash_only = {"[[", "((", "))", "declare", "local", "typeset", "shopt", "source"}
+    for name in (
+        "cortex-phase2.pipeline-bundle.json",
+        "cortex-full.pipeline-bundle.json",
+    ):
+        bundle = _load_bundle(name)
+        prompt = bundle["bundled_agents"]["cx_p2_git_branch"]["prompt_template"]
+        for keyword in bash_only:
+            assert keyword not in prompt, (
+                f"{name}: git-branch prompt contains bash-only syntax '{keyword}'"
+            )
