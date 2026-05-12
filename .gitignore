@@ -1,0 +1,14 @@
+.env
+.env.local
+.env.docker
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+.ruff_cache/
+.mypy_cache/
+data/
+logs/
+*.log
+.DS_Store
