@@ -35,3 +35,9 @@ line-length = 100
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 asyncio_mode = "auto"
+
+[tool.uv.workspace]
+members = ["packages/cfd"]
+
+[tool.uv.sources]
+dap-cfd = { workspace = true }

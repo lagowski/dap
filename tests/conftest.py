@@ -64,3 +64,20 @@ def sample_upstream_outputs() -> dict:
             "Accelerating member growth",
         ],
     }
+
+
+@pytest.fixture()
+def bundle_path():
+    """Path to the cfd-research pipeline bundle JSON."""
+    from pathlib import Path
+    return (
+        Path(__file__).resolve().parent.parent
+        / "packages" / "cfd" / "pipelines" / "cfd-research.pipeline-bundle.json"
+    )
+
+
+@pytest.fixture()
+def bundle(bundle_path):
+    """Parsed cfd-research pipeline bundle."""
+    import json
+    return json.loads(bundle_path.read_text())
