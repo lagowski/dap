@@ -1,0 +1,29 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cfd-earnings-sweep
+  namespace: trading
+  labels:
+    app: cfd
+    sweep: earnings
+spec:
+  schedule: "0 20 * * 0"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: cfd-earnings-sweep
+              image: ghcr.io/dixter999/cfd:latest
+              args: ["--mode", "earnings"]
+              env:
+                - name: SWEEP_MODE
+                  value: "earnings"
+                - name: EARNINGS_DAYS
+                  value: "7"
+              resources:
+                limits:
+                  memory: "1Gi"
+                  cpu: "500m"
+          restartPolicy: OnFailure

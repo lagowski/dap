@@ -1,0 +1,29 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cfd-weekly-sweep
+  namespace: trading
+  labels:
+    app: cfd
+    sweep: weekly
+spec:
+  schedule: "0 2 * * 6"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: cfd-weekly-sweep
+              image: ghcr.io/dixter999/cfd:latest
+              args: ["--mode", "full"]
+              env:
+                - name: SWEEP_MODE
+                  value: "full"
+                - name: STOCK_UNIVERSE_SIZE
+                  value: "1578"
+              resources:
+                limits:
+                  memory: "1Gi"
+                  cpu: "500m"
+          restartPolicy: OnFailure

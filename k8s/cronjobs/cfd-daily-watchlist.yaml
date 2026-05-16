@@ -1,0 +1,29 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cfd-daily-watchlist
+  namespace: trading
+  labels:
+    app: cfd
+    sweep: daily-watchlist
+spec:
+  schedule: "0 6 * * 1-5"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: cfd-daily-watchlist
+              image: ghcr.io/dixter999/cfd:latest
+              args: ["--mode", "watchlist"]
+              env:
+                - name: SWEEP_MODE
+                  value: "watchlist"
+                - name: WATCHLIST_SOURCE
+                  value: "configmap"
+              resources:
+                limits:
+                  memory: "1Gi"
+                  cpu: "500m"
+          restartPolicy: OnFailure
