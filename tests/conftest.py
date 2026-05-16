@@ -19,3 +19,48 @@ def mock_conn_factory():
         return conn
 
     return _make
+
+
+@pytest.fixture()
+def sample_upstream_outputs() -> dict:
+    """Full upstream payload mimicking merged node outputs."""
+    return {
+        "symbol": "SOFI",
+        "strategy": "momentum",
+        "score": 0.72,
+        "decision": "BUY",
+        "rationale": "Strong technicals with improving fundamentals.",
+        "fundamentals": {
+            "pe_ratio": 25.3,
+            "revenue_growth": 0.34,
+            "score": 0.68,
+        },
+        "technicals": {
+            "rsi": 58.2,
+            "macd_signal": "bullish",
+            "score": 0.75,
+        },
+        "news": {
+            "sentiment": 0.6,
+            "headline_count": 12,
+            "score": 0.65,
+        },
+        "sector": {
+            "relative_strength": 1.12,
+            "sector_name": "Financials",
+            "score": 0.70,
+        },
+        "risk": {
+            "max_drawdown": -0.15,
+            "volatility": 0.32,
+            "score": 0.78,
+        },
+        "key_risks": [
+            "High valuation relative to peers",
+            "Regulatory headwinds in fintech sector",
+        ],
+        "key_catalysts": [
+            "Bank charter driving margin expansion",
+            "Accelerating member growth",
+        ],
+    }
