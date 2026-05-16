@@ -1,0 +1,46 @@
+{
+  "name": "cfd-research",
+  "description": "CFD stock research pipeline — BUY/PASS signal generation with human gate before report persistence",
+  "defaults": {
+    "approval_required_nodes": ["write_report"]
+  },
+  "nodes": [
+    {
+      "name": "fetch_fundamentals",
+      "description": "Fetch fundamental financial data (earnings, ratios, filings)",
+      "script": "scripts/fetch_fundamentals.py"
+    },
+    {
+      "name": "fetch_news_sentiment",
+      "description": "Fetch and score recent news sentiment for the ticker",
+      "script": "scripts/fetch_news_sentiment.py"
+    },
+    {
+      "name": "fetch_technicals",
+      "description": "Fetch technical indicators (SMA, RSI, MACD, etc.)",
+      "script": "scripts/fetch_technicals.py"
+    },
+    {
+      "name": "fetch_sector",
+      "description": "Fetch sector/industry performance and peer comparison data",
+      "script": "scripts/fetch_sector.py"
+    },
+    {
+      "name": "score_and_decide",
+      "description": "Aggregate all data sources and produce a BUY/PASS score with rationale",
+      "script": "scripts/score_and_decide.py"
+    },
+    {
+      "name": "write_report",
+      "description": "Generate the final markdown report and persist to the database",
+      "script": "scripts/write_report.py"
+    }
+  ],
+  "edges": [
+    { "from": "fetch_fundamentals", "to": "score_and_decide" },
+    { "from": "fetch_news_sentiment", "to": "score_and_decide" },
+    { "from": "fetch_technicals", "to": "score_and_decide" },
+    { "from": "fetch_sector", "to": "score_and_decide" },
+    { "from": "score_and_decide", "to": "write_report" }
+  ]
+}
