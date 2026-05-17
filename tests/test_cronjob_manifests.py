@@ -99,41 +99,44 @@ def test_resource_limits_memory_1gi_cpu_500m(filename, cronjob_manifests):
 def test_image_references_cfd_docker_image(filename, cronjob_manifests):
     doc = cronjob_manifests[filename]
     container = doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
-    assert container["image"] == "ghcr.io/dixter999/cfd:latest"
+    assert container["image"] == "ghcr.io/dixter999/cfd-research:latest"
 
 
-# --- Sweep-specific tests ---
+# --- imagePullSecrets & envFrom (parametrized) ---
 
 
-def _get_container(doc):
-    return doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+@pytest.mark.parametrize("filename", MANIFEST_FILES)
+def test_image_pull_secrets_ghcr_pull_secret(filename, cronjob_manifests):
+    doc = cronjob_manifests[filename]
+    pod_spec = doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    assert pod_spec["imagePullSecrets"] == [{"name": "ghcr-pull-secret"}]
 
 
-def _get_env_dict(container):
-    return {e["name"]: e["value"] for e in container.get("env", [])}
+@pytest.mark.parametrize("filename", MANIFEST_FILES)
+def test_env_from_cfd_research_env_secret(filename, cronjob_manifests):
+    doc = cronjob_manifests[filename]
+    container = doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+    assert {"secretRef": {"name": "cfd-research-env"}} in container["envFrom"]
 
 
-def test_weekly_sweep_targets_all_1578_stocks(cronjob_manifests):
-    doc = cronjob_manifests["cfd-weekly-sweep.yaml"]
-    container = _get_container(doc)
-    env = _get_env_dict(container)
-    has_full_mode = "full" in container.get("args", []) or env.get("SWEEP_MODE") == "full"
-    assert has_full_mode, "Weekly sweep must reference full mode"
+@pytest.mark.parametrize("filename", MANIFEST_FILES)
+def test_no_inline_env_vars(filename, cronjob_manifests):
+    doc = cronjob_manifests[filename]
+    container = doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+    assert container.get("env") is None
 
 
-def test_daily_watchlist_references_watchlist_source(cronjob_manifests):
-    doc = cronjob_manifests["cfd-daily-watchlist.yaml"]
-    container = _get_container(doc)
-    env = _get_env_dict(container)
-    has_watchlist = "watchlist" in container.get("args", []) or env.get("SWEEP_MODE") == "watchlist"
-    assert has_watchlist, "Daily watchlist must reference watchlist mode"
+# --- Sweep args (parametrized) ---
+
+EXPECTED_ARGS = {
+    "cfd-weekly-sweep.yaml": ["cfd.sweep", "--watchlist", "all-cfd"],
+    "cfd-daily-watchlist.yaml": ["cfd.sweep", "--watchlist", "daily"],
+    "cfd-earnings-sweep.yaml": ["cfd.sweep", "--watchlist", "earnings-week"],
+}
 
 
-def test_earnings_sweep_references_earnings_window(cronjob_manifests):
-    doc = cronjob_manifests["cfd-earnings-sweep.yaml"]
-    container = _get_container(doc)
-    env = _get_env_dict(container)
-    has_earnings = "earnings" in container.get("args", []) or env.get("SWEEP_MODE") == "earnings"
-    has_days = env.get("EARNINGS_DAYS") == "7"
-    assert has_earnings, "Earnings sweep must reference earnings mode"
-    assert has_days, "Earnings sweep must set EARNINGS_DAYS=7"
+@pytest.mark.parametrize("filename", MANIFEST_FILES)
+def test_sweep_args(filename, cronjob_manifests):
+    doc = cronjob_manifests[filename]
+    container = doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+    assert container["args"] == EXPECTED_ARGS[filename]

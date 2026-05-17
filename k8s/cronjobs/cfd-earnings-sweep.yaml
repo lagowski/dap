@@ -13,17 +13,20 @@ spec:
     spec:
       template:
         spec:
+          restartPolicy: OnFailure
           containers:
-            - name: cfd-earnings-sweep
-              image: ghcr.io/dixter999/cfd:latest
-              args: ["--mode", "earnings"]
-              env:
-                - name: SWEEP_MODE
-                  value: "earnings"
-                - name: EARNINGS_DAYS
-                  value: "7"
+            - name: cfd-research
+              image: ghcr.io/dixter999/cfd-research:latest
+              args: ["cfd.sweep", "--watchlist", "earnings-week"]
+              envFrom:
+                - secretRef:
+                    name: cfd-research-env
               resources:
+                requests:
+                  memory: "512Mi"
+                  cpu: "250m"
                 limits:
                   memory: "1Gi"
                   cpu: "500m"
-          restartPolicy: OnFailure
+          imagePullSecrets:
+            - name: ghcr-pull-secret

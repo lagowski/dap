@@ -1,7 +1,7 @@
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: cfd-weekly-sweep
+  name: cfd-sweep-weekly
   namespace: trading
   labels:
     app: cfd
@@ -13,17 +13,20 @@ spec:
     spec:
       template:
         spec:
+          restartPolicy: OnFailure
           containers:
-            - name: cfd-weekly-sweep
-              image: ghcr.io/dixter999/cfd:latest
-              args: ["--mode", "full"]
-              env:
-                - name: SWEEP_MODE
-                  value: "full"
-                - name: STOCK_UNIVERSE_SIZE
-                  value: "1578"
+            - name: cfd-research
+              image: ghcr.io/dixter999/cfd-research:latest
+              args: ["cfd.sweep", "--watchlist", "all-cfd"]
+              envFrom:
+                - secretRef:
+                    name: cfd-research-env
               resources:
+                requests:
+                  memory: "512Mi"
+                  cpu: "250m"
                 limits:
                   memory: "1Gi"
                   cpu: "500m"
-          restartPolicy: OnFailure
+          imagePullSecrets:
+            - name: ghcr-pull-secret
