@@ -97,6 +97,26 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
     except Exception as exc:
         logger.warning("DB write failed: %s", exc)
 
+    # Human gate: notify trader on BUY decisions
+    if decision == "BUY":
+        try:
+            from cfd.telegram import notify_human_gate
+
+            gate_data = {
+                "decision": decision,
+                "score": score,
+                "confidence": confidence if "confidence" in dir() else "MEDIUM",
+                "rationale": score_result["response"],
+                "fundamentals": raw_inputs.get("fundamentals", {}),
+                "technicals": raw_inputs.get("technicals", {}),
+                "news": raw_inputs.get("news", {}),
+                "sector": raw_inputs.get("sector", {}),
+                "risk": raw_inputs.get("risk", {}),
+            }
+            await notify_human_gate(run_id, symbol, gate_data)
+        except Exception as exc:
+            logger.warning("Human gate notification failed: %s", exc)
+
     return {
         "run_id": run_id,
         "symbol": symbol,
