@@ -1,0 +1,33 @@
+name: Build and Push CFD Research Image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cfd/**'
+      - 'packages/cfd/**'
+      - 'scripts/**'
+      - 'pyproject.toml'
+      - 'docker/cfd-research.Dockerfile'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/cfd-research.Dockerfile
+          push: true
+          tags: ghcr.io/dixter999/cfd-research:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

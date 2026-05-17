@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture()
@@ -64,6 +68,16 @@ def sample_upstream_outputs() -> dict:
             "Accelerating member growth",
         ],
     }
+
+
+@pytest.fixture()
+def load_yaml():
+    """Return a helper that loads and parses a YAML file relative to repo root."""
+
+    def _load(rel_path: str) -> dict:
+        return yaml.safe_load((REPO_ROOT / rel_path).read_text())
+
+    return _load
 
 
 @pytest.fixture()
