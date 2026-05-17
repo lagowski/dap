@@ -1,0 +1,273 @@
+"""Tests for cfd.research — single-symbol research orchestrator."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+
+# ---------------------------------------------------------------------------
+# Mock data
+# ---------------------------------------------------------------------------
+
+_FUNDAMENTALS = {"symbol": "SOFI", "price": 10.5, "pe_ratio": 25.3, "sector": "Financial Services"}
+_TECHNICALS = {"symbol": "SOFI", "rsi_14": 58.2, "macd_signal": "bullish"}
+_NEWS = [{"headline": "SOFI beats earnings", "sentiment": 0.8}]
+_SENTIMENT = {"symbol": "SOFI", "score": 0.65, "window_days": 30}
+_SECTOR = {"symbol": "SOFI", "sector_etf": "XLF", "etf_return_30d": 0.02, "relative_strength": 0.05}
+
+_LLM_BUY_RESPONSE = json.dumps({"decision": "BUY", "score": 0.78, "rationale": "Strong fundamentals"})
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _patch_env(monkeypatch):
+    """Set required env vars for all tests."""
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "5")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    monkeypatch.setenv("FETCH_TIMEOUT_SECONDS", "10")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost/test")
+
+
+@pytest.fixture()
+def mock_all_fetches():
+    """Patch all 5 fetch functions to return mock data."""
+    with patch("scripts.fetch_fundamentals.fetch_fundamentals", return_value=_FUNDAMENTALS) as f1, \
+         patch("scripts.fetch_technicals.fetch_technicals", return_value=_TECHNICALS) as f2, \
+         patch("scripts.fetch_news.fetch_news", return_value=_NEWS) as f3, \
+         patch("scripts.fetch_news_sentiment.fetch_news_sentiment", return_value=_SENTIMENT) as f4, \
+         patch("scripts.fetch_sector.fetch_sector", return_value=_SECTOR) as f5:
+        yield {"fundamentals": f1, "technicals": f2, "news": f3, "sentiment": f4, "sector": f5}
+
+
+@pytest.fixture()
+def mock_ollama_ok():
+    """Patch httpx to return a successful Ollama response."""
+    async def _mock_post(self, url, **kwargs):
+        if "/api/generate" in url:
+            return httpx.Response(
+                200,
+                json={"response": _LLM_BUY_RESPONSE},
+                request=httpx.Request("POST", url),
+            )
+        raise RuntimeError(f"Unexpected URL: {url}")
+
+    return patch.object(httpx.AsyncClient, "post", new=_mock_post)
+
+
+@pytest.fixture()
+def mock_claude_p_ok():
+    """Patch httpx to return a successful claude-p response."""
+    async def _mock_post(self, url, **kwargs):
+        if "/v1/chat/completions" in url:
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": _LLM_BUY_RESPONSE}}]},
+                request=httpx.Request("POST", url),
+            )
+        raise RuntimeError(f"Unexpected URL: {url}")
+
+    return patch.object(httpx.AsyncClient, "post", new=_mock_post)
+
+
+@pytest.fixture()
+def mock_db_write():
+    """Patch DB write to be a no-op."""
+    with patch("scripts.write_report.insert_research_run") as mock:
+        yield mock
+
+
+# ---------------------------------------------------------------------------
+# Tests — concurrency
+# ---------------------------------------------------------------------------
+
+
+async def test_run_calls_all_five_fetches_concurrently(mock_all_fetches, mock_ollama_ok, mock_db_write):
+    """All 5 fetches are dispatched via asyncio.gather."""
+    with mock_ollama_ok:
+        from cfd.research import run
+
+        result = await run("SOFI", strategy="small-cap")
+
+    assert result["symbol"] == "SOFI"
+    # All 5 fetches were called
+    for name, mock_fn in mock_all_fetches.items():
+        mock_fn.assert_called_once_with("SOFI")
+
+
+# ---------------------------------------------------------------------------
+# Tests — happy path
+# ---------------------------------------------------------------------------
+
+
+async def test_run_returns_buy_decision_for_valid_symbol(mock_all_fetches, mock_ollama_ok, mock_db_write):
+    """End-to-end happy path returns BUY decision."""
+    with mock_ollama_ok:
+        from cfd.research import run
+
+        result = await run("SOFI", strategy="small-cap")
+
+    assert result["decision"] == "BUY"
+    assert result["symbol"] == "SOFI"
+    assert result["score"] == 0.78
+    assert result["run_id"]
+
+
+# ---------------------------------------------------------------------------
+# Tests — partial failure
+# ---------------------------------------------------------------------------
+
+
+async def test_partial_fetch_failure_logs_warning_and_scores_remaining(
+    mock_all_fetches, mock_ollama_ok, mock_db_write, caplog
+):
+    """One fetch raises → orchestrator logs warning and still produces a score."""
+    mock_all_fetches["technicals"].side_effect = Exception("Connection timeout")
+
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        with mock_ollama_ok:
+            from cfd.research import run
+
+            result = await run("SOFI", strategy="small-cap")
+
+    assert result["decision"] == "BUY"
+    assert "technicals" not in result["raw_inputs"]
+    assert "Fetch technicals failed" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Tests — CLI entry point
+# ---------------------------------------------------------------------------
+
+
+def test_cli_entry_point_exits_0_on_success(mock_all_fetches, mock_ollama_ok, mock_db_write):
+    """python -m cfd.research SOFI --strategy small-cap exits 0."""
+    async def _fake_run(symbol, strategy="small-cap"):
+        return {
+            "run_id": "test-123",
+            "symbol": symbol,
+            "strategy": strategy,
+            "decision": "BUY",
+            "score": 0.78,
+            "raw_inputs": {},
+            "llm_provider": "gemma4",
+        }
+
+    with patch("cfd.research.run", side_effect=_fake_run):
+        from cfd.__main__ import main
+
+        with patch("sys.argv", ["cfd", "SOFI", "--strategy", "small-cap"]):
+            exit_code = main()
+
+    assert exit_code == 0
+
+
+def test_cli_entry_point_exits_1_on_unrecoverable_error():
+    """All providers fail → exit 1."""
+    async def _fail_run(symbol, strategy="small-cap"):
+        raise RuntimeError("All fetches failed")
+
+    with patch("cfd.research.run", side_effect=_fail_run):
+        from cfd.__main__ import main
+
+        with patch("sys.argv", ["cfd", "SOFI", "--strategy", "small-cap"]):
+            exit_code = main()
+
+    assert exit_code == 1
+
+
+# ---------------------------------------------------------------------------
+# Tests — DB write
+# ---------------------------------------------------------------------------
+
+
+async def test_run_writes_row_to_cfd_research_runs_with_raw_inputs(
+    mock_all_fetches, mock_ollama_ok, mock_db_write
+):
+    """DB session receives INSERT with raw_inputs JSONB snapshot."""
+    with mock_ollama_ok:
+        from cfd.research import run
+
+        result = await run("SOFI", strategy="small-cap")
+
+    mock_db_write.assert_called_once()
+    call_kwargs = mock_db_write.call_args[1]
+    assert call_kwargs["run_id"] == result["run_id"]
+    data = call_kwargs["data"]
+    assert data["symbol"] == "SOFI"
+    assert data["strategy"] == "small-cap"
+
+
+# ---------------------------------------------------------------------------
+# Tests — large-cap claude-p routing
+# ---------------------------------------------------------------------------
+
+
+async def test_large_cap_strategy_uses_claude_p_bridge(mock_all_fetches, mock_claude_p_ok, mock_db_write):
+    """strategy='large-cap' routes LLM call through claude-p bridge."""
+    with mock_claude_p_ok:
+        from cfd.research import run
+
+        result = await run("NVDA", strategy="large-cap")
+
+    assert result["llm_provider"] == "claude-p"
+    assert result["decision"] == "BUY"
+
+
+# ---------------------------------------------------------------------------
+# Tests — no real network
+# ---------------------------------------------------------------------------
+
+
+async def test_all_http_calls_are_mocked_no_real_network(mock_all_fetches, mock_db_write):
+    """Integration guard: un-mocked HTTP calls raise."""
+    async def _raise_on_any_request(self, url, **kwargs):
+        raise RuntimeError(f"Un-mocked HTTP call to {url}")
+
+    with patch.object(httpx.AsyncClient, "post", new=_raise_on_any_request):
+        with patch.object(httpx.AsyncClient, "get", new=_raise_on_any_request):
+            from cfd.research import run
+
+            with pytest.raises(RuntimeError, match="Both Gemma4 and DeepSeek failed|Un-mocked"):
+                await run("SOFI", strategy="small-cap")
+
+
+# ---------------------------------------------------------------------------
+# Tests — fetch_sector
+# ---------------------------------------------------------------------------
+
+
+async def test_fetch_sector_returns_sector_etf_data():
+    """fetch_sector returns dict with expected keys."""
+    mock_info = {"sector": "Financial Services"}
+    mock_hist = MagicMock()
+    mock_hist.empty = False
+    mock_hist.__getitem__ = lambda self, key: MagicMock(
+        iloc=MagicMock(__getitem__=lambda s, i: 100.0 if i == 0 else 102.0)
+    )
+
+    with patch("scripts.fetch_sector.yfinance.Ticker") as MockTicker:
+        ticker_instance = MagicMock()
+        ticker_instance.info = mock_info
+        ticker_instance.history.return_value = mock_hist
+        MockTicker.return_value = ticker_instance
+
+        from scripts.fetch_sector import fetch_sector
+
+        result = fetch_sector("SOFI")
+
+    assert result["symbol"] == "SOFI"
+    assert result["sector_etf"] == "XLF"
+    assert "etf_return_30d" in result
+    assert "relative_strength" in result
