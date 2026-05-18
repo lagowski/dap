@@ -9,18 +9,28 @@ import yfinance
 
 # Maps yfinance .info keys -> output keys
 FIELD_MAP: dict[str, str] = {
-    "currentPrice": "price",
-    "marketCap": "market_cap",
-    "trailingPE": "pe_ratio",
-    "revenueGrowth": "revenue_growth_yoy",
-    "debtToEquity": "debt_equity",
-    "floatShares": "float_shares",
-    "sector": "sector",
-    "industry": "industry",
+    "currentPrice":     "price",
+    "marketCap":        "market_cap",
+    "trailingPE":       "pe_ratio",
+    "trailingEps":      "eps",
+    "revenueGrowth":    "revenue_growth_yoy",
+    "earningsGrowth":   "earnings_growth_yoy",
+    "profitMargins":    "profit_margin",
+    "debtToEquity":     "debt_equity",
+    "currentRatio":     "current_ratio",
+    "freeCashflow":     "free_cash_flow",
+    "returnOnEquity":   "roe",
+    "floatShares":      "float_shares",
+    "sector":           "sector",
+    "industry":         "industry",
 }
 
 # Numeric fields that need float() conversion to strip numpy types
-_NUMERIC_FIELDS = {"price", "market_cap", "pe_ratio", "revenue_growth_yoy", "debt_equity", "float_shares"}
+_NUMERIC_FIELDS = {
+    "price", "market_cap", "pe_ratio", "eps",
+    "revenue_growth_yoy", "earnings_growth_yoy", "profit_margin",
+    "debt_equity", "current_ratio", "free_cash_flow", "roe", "float_shares",
+}
 
 
 def _safe_float(value: object) -> float | None:

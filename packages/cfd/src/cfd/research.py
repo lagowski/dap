@@ -66,17 +66,24 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
 
     # 3. Extract scores — use validated ScoreOutput when available
     validated = score_result.get("validated")
+    fund_data = raw_inputs.get("fundamentals") or {}
     if validated is not None:
         # ScoreOutput Pydantic model — extract all 5 dimensions
         decision  = str(validated.decision).upper()
-        score     = (validated.fundamentals * 0.30 + validated.news_sentiment * 0.20 +
-                     validated.sector_momentum * 0.20 + validated.technicals * 0.20 +
-                     validated.risk * 0.10)
-        fund_score    = validated.fundamentals
+        fund_score    = _fundamentals_cap(validated.fundamentals, fund_data)
         news_score    = validated.news_sentiment
         sector_score  = validated.sector_momentum
         tech_score    = validated.technicals
         risk_score    = validated.risk
+        if fund_score != validated.fundamentals:
+            logger.info(
+                "%s fundamentals capped %.3f→%.3f (eps=%s rev_growth=%s)",
+                symbol, validated.fundamentals, fund_score,
+                fund_data.get("eps"), fund_data.get("revenue_growth_yoy"),
+            )
+        score     = (fund_score * 0.30 + news_score * 0.20 +
+                     sector_score * 0.20 + tech_score * 0.20 +
+                     risk_score * 0.10)
         rationale     = validated.rationale
         logger.info("%s scored by %s: %s %.2f", symbol, score_result.get("llm_provider"), decision, score)
     else:
@@ -84,6 +91,10 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
         decision, score, fund_score, news_score, sector_score, tech_score, risk_score, rationale = (
             _parse_raw_response(score_result.get("response", ""))
         )
+        fund_score = _fundamentals_cap(fund_score, fund_data)
+        score = (fund_score * 0.30 + news_score * 0.20 +
+                 sector_score * 0.20 + tech_score * 0.20 +
+                 risk_score * 0.10)
         logger.warning("%s validation failed — fallback parse: %s %.2f", symbol, decision, score)
 
     # Decision derived from score — overrides LLM label for consistency.
@@ -147,6 +158,53 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
 
 
 
+def _fundamentals_cap(fund_score: float, fund_data: dict) -> float:
+    """Hard-cap fundamentals score based on objective financial signals.
+
+    Applied both inside the prompt (as instructions to the LLM) and here
+    post-LLM so Gemma4 hallucinations like fundamentals=1.00 on a loss-making
+    company are corrected before the composite score is computed.
+
+    Rules are additive — the lowest applicable cap wins.
+    """
+    eps           = fund_data.get("eps")
+    rev_growth    = fund_data.get("revenue_growth_yoy")
+    profit_margin = fund_data.get("profit_margin")
+    fcf           = fund_data.get("free_cash_flow")
+    debt_equity   = fund_data.get("debt_equity")
+
+    cap = 1.0  # start with no cap
+
+    # Negative earnings
+    if eps is not None and eps < 0:
+        cap = min(cap, 0.35)
+
+    # Negative profit margin (gross loss)
+    if profit_margin is not None and profit_margin < 0:
+        cap = min(cap, 0.40)
+
+    # Revenue decline bands
+    if rev_growth is not None:
+        if rev_growth < -0.20:
+            cap = min(cap, 0.35)
+        elif rev_growth < -0.10:
+            cap = min(cap, 0.50)
+
+    # Burning cash with no profitability signal
+    if fcf is not None and fcf < 0 and (eps is None or eps < 0):
+        cap = min(cap, 0.30)
+
+    # No EPS data at all — can't confirm profitability
+    if eps is None:
+        cap = min(cap, 0.55)
+
+    # High leverage without positive earnings
+    if debt_equity is not None and debt_equity > 200 and (eps is None or eps <= 0):
+        cap = min(cap, 0.40)
+
+    return round(min(fund_score, cap), 4)
+
+
 def _build_prompt(symbol: str, strategy: str, raw_inputs: dict) -> str:
     """Build scoring prompt with strategy fit check, 60d price trend, 5-dimension schema."""
     threshold = 0.70 if strategy == "large-cap" else 0.65
@@ -161,6 +219,40 @@ def _build_prompt(symbol: str, strategy: str, raw_inputs: dict) -> str:
             f" market_cap=${market_cap / 1e9:.0f}B is LARGE/MEGA-CAP vs small-cap mandate. "
             "Apply 0.15 valuation penalty to fundamentals score. "
             "Risk should reflect limited upside vs smaller alternatives.\n"
+        )
+
+    # Fundamentals rubric — pre-computed hard caps injected as explicit rules
+    # so LLM cannot assign inflated scores on loss-making or declining companies.
+    eps           = fund.get("eps")
+    rev_growth    = fund.get("revenue_growth_yoy")
+    profit_margin = fund.get("profit_margin")
+    fcf           = fund.get("free_cash_flow")
+    debt_equity   = fund.get("debt_equity")
+
+    rubric_lines = []
+    if eps is not None and eps < 0:
+        rubric_lines.append(f"• EPS is NEGATIVE (${eps:.2f}) → fundamentals MUST be ≤ 0.35")
+    if profit_margin is not None and profit_margin < 0:
+        rubric_lines.append(f"• Profit margin is NEGATIVE ({profit_margin:.1%}) → fundamentals MUST be ≤ 0.40")
+    if rev_growth is not None and rev_growth < -0.10:
+        cap = 0.35 if rev_growth < -0.20 else 0.50
+        rubric_lines.append(
+            f"• Revenue DECLINED {rev_growth:.1%} YoY → fundamentals MUST be ≤ {cap}"
+        )
+    if fcf is not None and fcf < 0 and (eps is None or eps < 0):
+        rubric_lines.append("• Free cash flow is NEGATIVE with no positive EPS → fundamentals MUST be ≤ 0.30")
+    if eps is None:
+        rubric_lines.append("• EPS data unavailable — cannot confirm profitability → fundamentals MUST be ≤ 0.55")
+    if debt_equity is not None and debt_equity > 200 and (eps is None or eps <= 0):
+        rubric_lines.append(
+            f"• Debt/equity = {debt_equity:.0f}% with no positive earnings → fundamentals MUST be ≤ 0.40"
+        )
+
+    fundamentals_rules = ""
+    if rubric_lines:
+        fundamentals_rules = (
+            "\n⚠️ FUNDAMENTALS SCORING CONSTRAINTS (these are mandatory caps — do not exceed them):\n"
+            + "\n".join(rubric_lines) + "\n"
         )
 
     # 60-day price trend summary from technicals
@@ -178,7 +270,7 @@ def _build_prompt(symbol: str, strategy: str, raw_inputs: dict) -> str:
 
     return (
         f"You are a financial analyst scoring {symbol} for {strategy} CFD strategy."
-        f"{strategy_note}{price_ctx}\n"
+        f"{strategy_note}{fundamentals_rules}{price_ctx}\n"
         f"Research data:\n{json.dumps(raw_inputs, indent=2, default=str)}\n\n"
         f"Composite = fundamentals*0.30 + news_sentiment*0.20 + sector_momentum*0.20"
         f" + technicals*0.20 + risk*0.10. BUY threshold is {threshold}.\n"
