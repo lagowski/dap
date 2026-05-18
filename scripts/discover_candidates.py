@@ -39,7 +39,8 @@ NEWS_LOOKBACK_HOURS = int(os.getenv("NEWS_LOOKBACK_HOURS", "48"))
 # Price range for "discovery" candidates (cheap enough to be interesting)
 MIN_PRICE = float(os.getenv("DISCOVERY_MIN_PRICE", "2.0"))
 MAX_PRICE = float(os.getenv("DISCOVERY_MAX_PRICE", "500.0"))
-MIN_MARKET_CAP = int(os.getenv("DISCOVERY_MIN_MARKET_CAP", "500_000_000"))   # $500M
+MIN_MARKET_CAP = int(os.getenv("SYMBOL_MIN_MARKET_CAP", "300_000_000"))     # $300M
+MAX_MARKET_CAP = int(os.getenv("SYMBOL_MAX_MARKET_CAP", "10_000_000_000"))  # $10B
 MAX_CANDIDATES_PER_THEME = int(os.getenv("MAX_CANDIDATES_PER_THEME", "5"))
 
 # ---------------------------------------------------------------------------
@@ -285,8 +286,11 @@ def find_candidates(conn: psycopg.Connection, theme: str) -> list[dict]:
         sql += " AND (price_usd IS NULL OR price_usd <= %s)"
         params.append(MAX_PRICE)
     if MIN_MARKET_CAP > 0:
-        sql += " AND (market_cap IS NULL OR market_cap >= %s)"
+        sql += " AND market_cap >= %s"
         params.append(MIN_MARKET_CAP)
+    if MAX_MARKET_CAP > 0:
+        sql += " AND market_cap <= %s"
+        params.append(MAX_MARKET_CAP)
 
     sql += " ORDER BY market_cap ASC NULLS LAST LIMIT %s"
     params.append(MAX_CANDIDATES_PER_THEME * 3)

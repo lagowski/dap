@@ -42,12 +42,15 @@ MAX_SYMBOLS = int(os.getenv("MAX_DAILY_SYMBOLS", "40"))
 NEWS_LOOKBACK_HOURS = int(os.getenv("NEWS_LOOKBACK_HOURS", "48"))
 STALE_DAYS = int(os.getenv("STALE_RESCORE_DAYS", "7"))
 
-# Symbols always included regardless of news (anchor coverage)
+# Market-cap range for small/mid-cap strategy ($300M – $10B)
+# Set SYMBOL_MIN_MARKET_CAP=0 and SYMBOL_MAX_MARKET_CAP=0 to disable the filter
+SYMBOL_MIN_MARKET_CAP = int(os.getenv("SYMBOL_MIN_MARKET_CAP", "300_000_000"))   # $300M
+SYMBOL_MAX_MARKET_CAP = int(os.getenv("SYMBOL_MAX_MARKET_CAP", "10_000_000_000")) # $10B
+
+# No hardcoded mega-cap anchors — let discovery drive selection.
+# Set ANCHOR_SYMBOLS env var to override (comma-separated) if needed.
 ANCHOR_SYMBOLS: list[str] = [
-    s.strip() for s in os.getenv(
-        "ANCHOR_SYMBOLS",
-        "AAPL,MSFT,NVDA,GOOGL,META,AMZN,TSLA",
-    ).split(",") if s.strip()
+    s.strip() for s in os.getenv("ANCHOR_SYMBOLS", "").split(",") if s.strip()
 ]
 
 # Words that look like tickers but aren't (false positives in news text)
@@ -67,13 +70,36 @@ TICKER_BLOCKLIST: frozenset[str] = frozenset({
 # --------------------------------------------------------------------------- #
 
 def load_universe(conn: psycopg.Connection) -> set[str]:
-    """Return all active symbols from cfd_universe for the target region."""
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT symbol FROM cfd_universe WHERE active = TRUE AND region = %s",
-            (TARGET_REGION,),
+    """Return active symbols filtered by region and market-cap range.
+
+    When SYMBOL_MIN/MAX_MARKET_CAP are both > 0 the query filters strictly.
+    Symbols with NULL market_cap are excluded so mega-caps without data
+    don't slip through. Set both env vars to 0 to disable the filter.
+    """
+    if SYMBOL_MIN_MARKET_CAP > 0 and SYMBOL_MAX_MARKET_CAP > 0:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT symbol FROM cfd_universe
+                   WHERE active = TRUE
+                     AND region = %s
+                     AND market_cap IS NOT NULL
+                     AND market_cap BETWEEN %s AND %s""",
+                (TARGET_REGION, SYMBOL_MIN_MARKET_CAP, SYMBOL_MAX_MARKET_CAP),
+            )
+            rows = cur.fetchall()
+        logger.info(
+            "Universe filtered to $%dM–$%dB market cap: %d symbols",
+            SYMBOL_MIN_MARKET_CAP // 1_000_000,
+            SYMBOL_MAX_MARKET_CAP // 1_000_000_000,
+            len(rows),
         )
-        rows = cur.fetchall()
+    else:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT symbol FROM cfd_universe WHERE active = TRUE AND region = %s",
+                (TARGET_REGION,),
+            )
+            rows = cur.fetchall()
     return {r[0] for r in rows}
 
 
@@ -220,13 +246,20 @@ def theme_candidates(conn: psycopg.Connection) -> list[str]:
         if not sectors:
             continue
         theme_labels = _THEME_LABELS.get(theme, sectors)
-        params: list[object] = [theme_labels, 2.0, 500.0, 500_000_000, MAX_PER_THEME * 3]
+        params: list[object] = [
+            theme_labels,
+            2.0,               # min price
+            500.0,             # max price (CFD-friendly range)
+            SYMBOL_MIN_MARKET_CAP,
+            SYMBOL_MAX_MARKET_CAP,
+            MAX_PER_THEME * 3,
+        ]
         sql = """
             SELECT symbol FROM cfd_universe
             WHERE active = TRUE AND region = 'US'
               AND labels && %s::text[]
               AND (price_usd IS NULL OR price_usd BETWEEN %s AND %s)
-              AND (market_cap IS NULL OR market_cap >= %s)
+              AND market_cap BETWEEN %s AND %s
             ORDER BY market_cap ASC NULLS LAST LIMIT %s
         """
         with conn.cursor() as cur:
