@@ -81,12 +81,8 @@ async def validate_llm_response(
 
     fix_prompt = (
         "Your previous JSON was invalid. Return ONLY valid JSON matching "
-        f"this schema:
-{ScoreOutput.model_json_schema()}
-
-"
-        f"Original response:
-{raw}"
+        f"this schema:\n{ScoreOutput.model_json_schema()}\n\n"
+        f"Original response:\n{raw}"
     )
     second_raw = await retry_llm(fix_prompt)
 
