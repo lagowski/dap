@@ -32,13 +32,14 @@ def format_sweep_summary(
     """Build the ranked Telegram summary message."""
     mins, secs = divmod(int(runtime_seconds), 60)
 
+    top = ranked[:10]
+
     lines: list[str] = [
-        f"\U0001f3c1 Sweep: {watchlist} \u2014 {total_symbols} symbols"
+        f"🏁 Sweep: {watchlist} — {len(top)} of {total_symbols} symbols"
         f" ({failed_count} failed)",
-        # separator removed
     ]
 
-    for i, result in enumerate(ranked[:10], 1):
+    for i, result in enumerate(top, 1):
         emoji = _score_emoji(result["score"])
         sector = result.get("sector", "")
         sector_tag = f" ({sector})" if sector else ""
@@ -106,7 +107,6 @@ def format_human_gate_message(
         ("Risk (inv)", _dim_score(score_data.get("risk"))),
     ]
 
-    sep = ""  # separator removed
 
     lines: list[str] = [
         f"\U0001f50d {symbol} \u2014 {emoji} {decision} ({overall:.2f}) {confidence}",
