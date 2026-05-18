@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +39,16 @@ class ScoreOutput(BaseModel):
     rationale: str = ""
     key_risks: list[str] = Field(default_factory=list)
     key_catalysts: list[str] = Field(default_factory=list)
+
+    @field_validator("key_risks", "key_catalysts", mode="before")
+    @classmethod
+    def _coerce_list(cls, v: object) -> list[str]:
+        """Gemma4 often returns a comma-separated string instead of a JSON array."""
+        if isinstance(v, list):
+            return [str(i) for i in v]
+        if isinstance(v, str):
+            return [s.strip() for s in v.split(",") if s.strip()]
+        return []
 
     def model_post_init(self, __context: object) -> None:
         """Auto-normalise 0-10 scale to 0-1 when Gemma4 uses wrong range."""

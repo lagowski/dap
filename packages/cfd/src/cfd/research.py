@@ -300,11 +300,15 @@ def _parse_raw_response(text: str) -> tuple:
             risk      = float(d.get("risk", 0.5))
             rationale = str(d.get("rationale", ""))
             score     = fund*0.30 + news*0.20 + sector*0.20 + tech*0.20 + risk*0.10
-            # Also accept simple {"decision","score"} format
+            # "score" override only if it's sane (0-10 range); ignore negative/garbage values
             if "score" in d:
-                score = float(d["score"])
+                raw_score = float(d["score"])
+                if 0.0 <= raw_score <= 10.0:
+                    score = raw_score if raw_score <= 1.0 else raw_score / 10.0
     except Exception:
         pass
+    # Clamp to valid range — negative scores from LLM garbage are meaningless
+    score = max(0.0, min(1.0, score))
     return decision, round(score, 3), fund, news, sector, tech, risk, rationale
 
 
