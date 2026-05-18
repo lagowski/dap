@@ -51,11 +51,7 @@ class ScoreOutput(BaseModel):
         return []
 
     def model_post_init(self, __context: object) -> None:
-        """Auto-normalise 0-10 scale to 0-1 when Gemma4 uses wrong range."""
-        dims = ("fundamentals", "news_sentiment", "sector_momentum", "technicals", "risk")
-        if any(getattr(self, d) > 1.0 for d in dims):
-            for d in dims:
-                object.__setattr__(self, d, round(min(getattr(self, d) / 10.0, 1.0), 4))
+        pass  # scores are validated as 0-1 natively; no normalisation needed
 
 
 class ScoreValidationError(Exception):
@@ -172,8 +168,30 @@ async def score_and_decide(
 
     async with httpx.AsyncClient() as client:
         # --- primary: Gemma4 via Ollama (all strategies) ---
-        # Claude Bridge is a separate local process on dixter-pc — not called from k8s.
-        if True:
+        if strategy == "large-cap":
+            # large-cap: claude-p bridge primary → DeepSeek fallback
+            try:
+                response_text = await asyncio.wait_for(
+                    _call_claude_bridge(client, prompt),
+                    timeout=timeout,
+                )
+                llm_provider = "claude-p"
+            except (asyncio.TimeoutError, httpx.TimeoutException, httpx.ConnectError, Exception) as exc:
+                logger.warning("claude-p bridge unavailable (%s), falling back to DeepSeek", exc)
+                try:
+                    resp = await client.post(
+                        f"{deepseek_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {deepseek_key}"},
+                        json={"model": "deepseek-chat", "messages": [{"role": "user", "content": prompt}]},
+                        timeout=60.0,
+                    )
+                    resp.raise_for_status()
+                    response_text = resp.json()["choices"][0]["message"]["content"]
+                    llm_provider = "deepseek"
+                except Exception as ds_exc:
+                    raise RuntimeError(f"Both claude-p and DeepSeek failed. bridge: {exc}; DeepSeek: {ds_exc}") from ds_exc
+        else:
+            # small-cap (default): Gemma4 primary → DeepSeek fallback
             try:
                 response_text = await asyncio.wait_for(
                     _call_gemma4(client, prompt),
@@ -183,38 +201,21 @@ async def score_and_decide(
             except (asyncio.TimeoutError, Exception) as exc:
                 is_timeout = isinstance(exc, asyncio.TimeoutError)
                 if is_timeout:
-                    logger.warning(
-                        "Gemma4 timeout after %ds, falling back to DeepSeek",
-                        timeout,
-                    )
+                    logger.warning("Gemma4 timeout after %ds, falling back to DeepSeek", timeout)
                 else:
-                    logger.warning(
-                        "Gemma4 error (%s), falling back to DeepSeek", exc
-                    )
-
-                # --- fallback: DeepSeek ---
+                    logger.warning("Gemma4 error (%s), falling back to DeepSeek", exc)
                 try:
                     resp = await client.post(
                         f"{deepseek_url}/chat/completions",
                         headers={"Authorization": f"Bearer {deepseek_key}"},
-                        json={
-                            "model": "deepseek-chat",
-                            "messages": [
-                                {"role": "user", "content": prompt},
-                            ],
-                        },
+                        json={"model": "deepseek-chat", "messages": [{"role": "user", "content": prompt}]},
                         timeout=60.0,
                     )
                     resp.raise_for_status()
-                    response_text = resp.json()["choices"][0]["message"][
-                        "content"
-                    ]
+                    response_text = resp.json()["choices"][0]["message"]["content"]
                     llm_provider = "deepseek"
                 except Exception as ds_exc:
-                    raise RuntimeError(
-                        f"Both Gemma4 and DeepSeek failed. "
-                        f"Gemma4: {exc}; DeepSeek: {ds_exc}"
-                    ) from ds_exc
+                    raise RuntimeError(f"Both Gemma4 and DeepSeek failed. Gemma4: {exc}; DeepSeek: {ds_exc}") from ds_exc
 
         # --- validate LLM response against ScoreOutput schema ---
         async def _retry_llm(fix_prompt: str) -> str:

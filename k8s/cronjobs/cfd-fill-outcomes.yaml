@@ -1,0 +1,32 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cfd-fill-outcomes
+  namespace: trading
+  labels:
+    app: cfd
+    job: fill-outcomes
+spec:
+  schedule: "30 7 * * 1"   # Monday 07:30 UTC — 30d outcomes available from ~4 weeks prior
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: cfd-research
+              image: ghcr.io/dixter999/cfd-research:latest
+              args: ["python", "scripts/fill_outcomes.py"]
+              envFrom:
+                - secretRef:
+                    name: cfd-research-env
+              resources:
+                requests:
+                  memory: "256Mi"
+                  cpu: "100m"
+                limits:
+                  memory: "512Mi"
+                  cpu: "250m"
+          imagePullSecrets:
+            - name: ghcr-pull-secret
