@@ -8,6 +8,13 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from pydantic import ValidationError
+
+from scripts.score_and_decide import (
+    ScoreOutput,
+    ScoreValidationError,
+    validate_llm_response,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -221,3 +228,76 @@ async def test_llm_provider_persisted_to_db_raw_inputs(monkeypatch):
     assert json.loads(params["patch"]) == {"llm_provider": "gemma4"}
     assert params["run_id"] == 42
     mock_session.commit.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# ScoreOutput / validate_llm_response tests
+# ---------------------------------------------------------------------------
+
+_VALID_SCORE_JSON = json.dumps(
+    {
+        "fundamentals": 0.8,
+        "news_sentiment": 0.6,
+        "sector_momentum": 0.7,
+        "technicals": 0.5,
+        "risk": 0.3,
+        "decision": "BUY",
+        "rationale": "Strong fundamentals",
+        "key_risks": ["market downturn"],
+        "key_catalysts": ["earnings beat"],
+    }
+)
+
+
+def test_score_output_rejects_float_above_one():
+    """ScoreOutput(fundamentals=1.5, ...) raises ValidationError."""
+    with pytest.raises(ValidationError):
+        ScoreOutput(
+            fundamentals=1.5,
+            news_sentiment=0.5,
+            sector_momentum=0.5,
+            technicals=0.5,
+            risk=0.5,
+            decision="BUY",
+            rationale="test",
+            key_risks=["r"],
+            key_catalysts=["c"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_validate_llm_response_valid_json():
+    """Valid JSON → returns ScoreOutput with correct field values."""
+    result = await validate_llm_response(_VALID_SCORE_JSON)
+    assert isinstance(result, ScoreOutput)
+    assert result.fundamentals == 0.8
+    assert result.decision == "BUY"
+    assert result.key_risks == ["market downturn"]
+
+
+@pytest.mark.asyncio
+async def test_validate_llm_response_invalid_then_valid():
+    """1st invalid, 2nd valid → returns ScoreOutput."""
+
+    async def mock_retry(prompt: str) -> str:
+        return _VALID_SCORE_JSON
+
+    result = await validate_llm_response(
+        "not valid json", retry_llm=mock_retry
+    )
+    assert isinstance(result, ScoreOutput)
+    assert result.fundamentals == 0.8
+
+
+@pytest.mark.asyncio
+async def test_validate_llm_response_double_invalid():
+    """Both attempts invalid → raises ScoreValidationError."""
+
+    async def mock_retry(prompt: str) -> str:
+        return "still not valid"
+
+    with pytest.raises(ScoreValidationError) as exc_info:
+        await validate_llm_response("bad json", retry_llm=mock_retry)
+
+    assert exc_info.value.first_response == "bad json"
+    assert exc_info.value.second_response == "still not valid"

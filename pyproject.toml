@@ -10,6 +10,7 @@ dependencies = [
     "pandas>=2.2.0",
     "pandas-ta>=0.3.14b",
     "httpx>=0.27.0",
+    "pydantic>=2.9.0",
     "praw>=7.7.1",
     "psycopg[binary]>=3.2.0",
     "sqlalchemy>=2.0.0",

@@ -6,15 +6,81 @@ import asyncio
 import json
 import logging
 import os
+from collections.abc import Awaitable, Callable
 
 import httpx
 from dotenv import load_dotenv
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+
+
+
+# ---------------------------------------------------------------------------
+# Pydantic v2 schema for LLM scoring output
+# ---------------------------------------------------------------------------
+
+
+class ScoreOutput(BaseModel):
+    """Validated LLM scoring output."""
+
+    fundamentals: float = Field(ge=0.0, le=1.0)
+    news_sentiment: float = Field(ge=0.0, le=1.0)
+    sector_momentum: float = Field(ge=0.0, le=1.0)
+    technicals: float = Field(ge=0.0, le=1.0)
+    risk: float = Field(ge=0.0, le=1.0)
+    decision: str
+    rationale: str
+    key_risks: list[str]
+    key_catalysts: list[str]
+
+
+class ScoreValidationError(Exception):
+    """Raised when LLM output fails schema validation after one retry."""
+
+    def __init__(self, first_response: str, second_response: str) -> None:
+        self.first_response = first_response
+        self.second_response = second_response
+        super().__init__(
+            "LLM output failed schema validation on both attempts"
+        )
+
+
+async def validate_llm_response(
+    raw: str,
+    *,
+    retry_llm: Callable[[str], Awaitable[str]] | None = None,
+) -> ScoreOutput:
+    """Parse *raw* JSON into a ``ScoreOutput``, retrying once on failure.
+
+    If the first parse raises ``ValidationError`` and *retry_llm* is provided,
+    a second attempt is made by asking the LLM to fix its JSON.  If both
+    attempts fail, ``ScoreValidationError`` is raised.
+    """
+    try:
+        return ScoreOutput.model_validate_json(raw)
+    except (ValidationError, ValueError):
+        pass
+
+    if retry_llm is None:
+        raise ScoreValidationError(raw, "")
+
+    fix_prompt = (
+        "Your previous JSON was invalid. Return ONLY valid JSON matching "
+        f"this schema:\n{ScoreOutput.model_json_schema()}\n\n"
+        f"Original response:\n{raw}"
+    )
+    second_raw = await retry_llm(fix_prompt)
+
+    try:
+        return ScoreOutput.model_validate_json(second_raw)
+    except (ValidationError, ValueError):
+        raise ScoreValidationError(raw, second_raw)
+
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma4:e2b")
@@ -103,7 +169,35 @@ async def score_and_decide(
                     f"Gemma4: {exc}; DeepSeek: {ds_exc}"
                 ) from ds_exc
 
-    result = {"llm_provider": llm_provider, "response": response_text}
+        # --- validate LLM response against ScoreOutput schema ---
+        async def _retry_llm(fix_prompt: str) -> str:
+            """Re-call the same provider that produced the first response."""
+            if llm_provider == "gemma4":
+                return await _call_gemma4(client, fix_prompt)
+            resp = await client.post(
+                f"{deepseek_url}/chat/completions",
+                headers={"Authorization": f"Bearer {deepseek_key}"},
+                json={
+                    "model": "deepseek-chat",
+                    "messages": [{"role": "user", "content": fix_prompt}],
+                },
+                timeout=60.0,
+            )
+            resp.raise_for_status()
+            return resp.json()["choices"][0]["message"]["content"]
+
+        try:
+            validated = await validate_llm_response(
+                response_text, retry_llm=_retry_llm
+            )
+            result = {
+                "llm_provider": llm_provider,
+                "response": response_text,
+                "validated": validated,
+            }
+        except ScoreValidationError:
+            logger.warning("LLM response failed schema validation after retry")
+            result = {"llm_provider": llm_provider, "response": response_text}
 
     # --- persist llm_provider to DB ---
     if db_session is not None and run_id is not None:
