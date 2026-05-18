@@ -61,26 +61,13 @@ def _extract_sector(result: dict[str, Any]) -> str:
 
 
 def _batch_write_results(results: list[dict[str, Any]], watchlist: str) -> None:
-    """Batch-insert successful results into ``cfd_research_runs``."""
-    dsn = os.getenv("DATABASE_URL", "")
-    with psycopg.connect(dsn) as conn:
-        with conn.cursor() as cur:
-            for r in results:
-                cur.execute(
-                    """INSERT INTO cfd_research_runs
-                       (symbol, run_date, strategy, decision, score, confidence, raw_inputs)
-                       VALUES (%s, CURRENT_DATE, %s, %s, %s, %s, %s)
-                       ON CONFLICT DO NOTHING""",
-                    (
-                        r["symbol"],
-                        r.get("strategy", watchlist),
-                        r.get("decision", "PASS"),
-                        r.get("score", 0.0),
-                        r.get("confidence", "MEDIUM"),
-                        json.dumps({k: v for k, v in r.items() if k not in ("symbol", "decision", "score", "confidence", "strategy")}),
-                    ),
-                )
-        conn.commit()
+    """No-op: per-symbol DB writes are handled inside research.run() via write_report.
+
+    research.run() calls insert_research_run with full dimension scores for each symbol.
+    A redundant batch write here creates duplicate rows without dimension data.
+    """
+    logger.debug("Skipping redundant batch write - %d rows already written per-symbol", len(results))
+
 
 
 async def run_sweep(

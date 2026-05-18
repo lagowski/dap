@@ -73,6 +73,15 @@ def _ascii_bar(score: float, width: int = 10) -> str:
     return "\u2588" * filled + "\u2591" * (width - filled)
 
 
+
+def _dim_score(value: object) -> float:
+    """Extract 0-1 score from either a float or a legacy dict with a 'score' key."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, dict):
+        return float(value.get("score", 0.0))
+    return 0.0
+
 def format_human_gate_message(
     run_id: str,
     symbol: str,
@@ -90,11 +99,11 @@ def format_human_gate_message(
     emoji = _score_emoji(overall)
 
     dims = [
-        ("Fundamentals", score_data.get("fundamentals", {}).get("score", 0.0)),
-        ("News sentiment", score_data.get("news", {}).get("score", 0.0)),
-        ("Sector", score_data.get("sector", {}).get("score", 0.0)),
-        ("Technicals", score_data.get("technicals", {}).get("score", 0.0)),
-        ("Risk (inv)", score_data.get("risk", {}).get("score", 0.0)),
+        ("Fundamentals", _dim_score(score_data.get("fundamentals"))),
+        ("News sentiment", _dim_score(score_data.get("news_sentiment"))),
+        ("Sector", _dim_score(score_data.get("sector_momentum"))),
+        ("Technicals", _dim_score(score_data.get("technicals"))),
+        ("Risk (inv)", _dim_score(score_data.get("risk"))),
     ]
 
     sep = ""  # separator removed
