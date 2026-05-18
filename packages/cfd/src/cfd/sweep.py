@@ -26,7 +26,7 @@ def fetch_watchlist(watchlist: str) -> list[str]:
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT symbol FROM cfd_watchlists WHERE watchlist = %s ORDER BY symbol",
+                "SELECT unnest(symbols) FROM cfd_watchlists WHERE name = %s",
                 (watchlist,),
             )
             rows = cur.fetchall()
