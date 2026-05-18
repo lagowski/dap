@@ -86,9 +86,15 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
         )
         logger.warning("%s validation failed — fallback parse: %s %.2f", symbol, decision, score)
 
-    # Apply thresholds from PRD
+    # Decision derived from score — overrides LLM label for consistency.
+    # Prevents 0.64 PASS appearing above 0.61 HOLD (LLM is asked to label
+    # but its label can contradict the numeric score).
     threshold = 0.70 if strategy == "large-cap" else 0.65
-    if score < threshold and decision == "BUY":
+    if score >= threshold:
+        decision = "BUY"
+    elif score >= 0.50:
+        decision = "HOLD"
+    else:
         decision = "PASS"
 
     # 4. Persist

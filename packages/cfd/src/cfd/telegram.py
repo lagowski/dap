@@ -41,11 +41,13 @@ def format_sweep_summary(
 
     for i, result in enumerate(top, 1):
         emoji = _score_emoji(result["score"])
-        sector = result.get("sector", "")
-        sector_tag = f" ({sector})" if sector else ""
+        # Price from raw_inputs.fundamentals.price or top-level price field
+        raw = result.get("raw_inputs", {}) or {}
+        fund = raw.get("fundamentals") or {}
+        price = fund.get("price") if isinstance(fund, dict) else None
+        price_tag = f" ${price:.2f}" if price else ""
         lines.append(
-            f"{emoji} {i}. {result['symbol']}  {result['score']:.2f}"
-            f" {result['decision']}{sector_tag}"
+            f"{emoji} {i}. {result['symbol']}{price_tag}  {result['score']:.2f} {result['decision']}"
         )
 
     lines.append(f"\u23f1 Runtime: {mins}m {secs:02d}s")
