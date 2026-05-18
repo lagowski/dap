@@ -86,13 +86,26 @@ def test_restart_policy_on_failure(filename, cronjob_manifests):
     assert pod_spec["restartPolicy"] == "OnFailure"
 
 
+EXPECTED_LIMITS = {
+    # Phase 2: daily-watchlist is a 1-row DB insert, not a compute job
+    "cfd-daily-watchlist.yaml":    {"memory": "256Mi", "cpu": "100m"},
+    "cfd-weekly-sweep.yaml":       {"memory": "1Gi",   "cpu": "500m"},
+    "cfd-earnings-sweep.yaml":     {"memory": "1Gi",   "cpu": "500m"},
+    "cfd-discover-candidates.yaml":{"memory": "1Gi",   "cpu": "500m"},
+    "cfd-enrich-universe.yaml":    {"memory": "1Gi",   "cpu": "500m"},
+    "cfd-label-universe.yaml":     {"memory": "1Gi",   "cpu": "500m"},
+    "cfd-select-symbols.yaml":     {"memory": "1Gi",   "cpu": "500m"},
+}
+
+
 @pytest.mark.parametrize("filename", MANIFEST_FILES)
-def test_resource_limits_memory_1gi_cpu_500m(filename, cronjob_manifests):
+def test_resource_limits(filename, cronjob_manifests):
     doc = cronjob_manifests[filename]
     container = doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
     limits = container["resources"]["limits"]
-    assert limits["memory"] == "1Gi"
-    assert limits["cpu"] == "500m"
+    expected = EXPECTED_LIMITS.get(filename, {"memory": "1Gi", "cpu": "500m"})
+    assert limits["memory"] == expected["memory"]
+    assert limits["cpu"] == expected["cpu"]
 
 
 @pytest.mark.parametrize("filename", MANIFEST_FILES)
@@ -130,7 +143,7 @@ def test_no_inline_env_vars(filename, cronjob_manifests):
 
 EXPECTED_ARGS = {
     "cfd-weekly-sweep.yaml": ["cfd.sweep", "--watchlist", "all-cfd"],
-    "cfd-daily-watchlist.yaml": ["cfd.sweep", "--watchlist", "daily"],
+    "cfd-daily-watchlist.yaml": ["python", "scripts/cfd_sweep_phase2_insert.py", "daily"],
     "cfd-earnings-sweep.yaml": ["cfd.sweep", "--watchlist", "earnings-week"],
 }
 
