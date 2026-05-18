@@ -30,15 +30,22 @@ class ScoreOutput(BaseModel):
 
     model_config = {"extra": "ignore"}
 
-    fundamentals: float = Field(default=0.5, ge=0.0, le=1.0)
-    news_sentiment: float = Field(default=0.5, ge=0.0, le=1.0)
-    sector_momentum: float = Field(default=0.5, ge=0.0, le=1.0)
-    technicals: float = Field(default=0.5, ge=0.0, le=1.0)
-    risk: float = Field(default=0.5, ge=0.0, le=1.0)
+    fundamentals: float = Field(default=0.5, ge=0.0, le=10.0)
+    news_sentiment: float = Field(default=0.5, ge=0.0, le=10.0)
+    sector_momentum: float = Field(default=0.5, ge=0.0, le=10.0)
+    technicals: float = Field(default=0.5, ge=0.0, le=10.0)
+    risk: float = Field(default=0.5, ge=0.0, le=10.0)
     decision: str = "PASS"
     rationale: str = ""
     key_risks: list[str] = Field(default_factory=list)
     key_catalysts: list[str] = Field(default_factory=list)
+
+    def model_post_init(self, __context: object) -> None:
+        """Auto-normalise 0-10 scale to 0-1 when Gemma4 uses wrong range."""
+        dims = ("fundamentals", "news_sentiment", "sector_momentum", "technicals", "risk")
+        if any(getattr(self, d) > 1.0 for d in dims):
+            for d in dims:
+                object.__setattr__(self, d, round(min(getattr(self, d) / 10.0, 1.0), 4))
 
 
 class ScoreValidationError(Exception):
