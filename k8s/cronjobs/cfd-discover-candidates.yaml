@@ -1,0 +1,34 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cfd-discover-candidates
+  namespace: trading
+  labels:
+    app: cfd
+    sweep: discover-candidates
+spec:
+  schedule: "30 5 * * 1-5"   # Mon-Fri 05:30 UTC (before symbol selection at 05:45)
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          imagePullSecrets:
+            - name: ghcr-pull-secret
+          containers:
+            - name: cfd-research
+              image: ghcr.io/dixter999/cfd-research:latest
+              command: ["python", "scripts/discover_candidates.py"]
+              envFrom:
+                - secretRef:
+                    name: cfd-research-env
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 256Mi
+                limits:
+                  cpu: 250m
+                  memory: 512Mi

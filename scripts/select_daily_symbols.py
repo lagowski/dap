@@ -16,6 +16,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from datetime import date, timedelta
+from collections import Counter as _Counter
 from typing import Any
 
 import httpx
@@ -170,11 +171,36 @@ def update_watchlist(conn: psycopg.Connection, symbols: list[str]) -> None:
 # Main
 # --------------------------------------------------------------------------- #
 
+
+def theme_candidates(conn: psycopg.Connection) -> list[str]:
+    """Return symbols from today's top themes in cfd_themes (written by discover_candidates.py)."""
+    from scripts.discover_candidates import find_candidates, THEME_SECTORS
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT theme FROM cfd_themes
+               WHERE detected_at = CURRENT_DATE
+               ORDER BY score DESC LIMIT 5""",
+        )
+        top_themes = [r[0] for r in cur.fetchall()]
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for theme in top_themes:
+        for sym in [c["symbol"] for c in find_candidates(conn, theme)]:
+            if sym not in seen:
+                candidates.append(sym)
+                seen.add(sym)
+    logger.info("Theme-driven candidates (%d themes): %s", len(top_themes), candidates)
+    return candidates
+
+
 def select_symbols(dry_run: bool = False) -> list[str]:
     with psycopg.connect(DATABASE_URL) as conn:
         universe = load_universe(conn)
         stale_cutoff = date.today() - timedelta(days=STALE_DAYS)
         scored = recently_scored(conn, stale_cutoff)
+
+        # Theme-driven candidates (from discover_candidates.py)
+        theme_syms = theme_candidates(conn)
 
         # Gather mention scores from all sources
         scores: Counter = Counter()
@@ -213,11 +239,11 @@ def select_symbols(dry_run: bool = False) -> list[str]:
     # 3. Stale fill-in (not scored recently, shuffled for rotation)
     stale_fill = [s for s in stale_symbols(universe, scored) if s not in set(news_driven + anchors)]
 
-    # Combine: anchors + news-driven (excl. anchors) + stale fill-in
+    # Combine: anchors + theme-driven + news-driven + stale fill-in
     selected: list[str] = []
     seen: set[str] = set()
 
-    for sym in anchors + news_driven + stale_fill:
+    for sym in anchors + theme_syms + news_driven + stale_fill:
         if sym not in seen:
             selected.append(sym)
             seen.add(sym)
@@ -238,11 +264,12 @@ def select_symbols(dry_run: bool = False) -> list[str]:
                 break
 
     logger.info(
-        "Selected %d symbols | from-news: %d | anchors: %d | stale-fill: %d",
+        "Selected %d symbols | themes: %d | from-news: %d | anchors: %d | stale-fill: %d",
         len(selected),
-        len([s for s in selected if s in set(news_driven)]),
+        len([s for s in selected if s in set(theme_syms)]),
+        len([s for s in selected if s in set(news_driven) and s not in set(theme_syms)]),
         len([s for s in selected if s in set(anchors)]),
-        len([s for s in selected if s not in set(news_driven) and s not in set(anchors)]),
+        len([s for s in selected if s not in set(news_driven) and s not in set(anchors) and s not in set(theme_syms)]),
     )
 
     if dry_run:
