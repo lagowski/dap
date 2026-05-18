@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import uuid
 from typing import Any
 
@@ -21,7 +22,6 @@ FETCH_TIMEOUT = int(os.getenv("FETCH_TIMEOUT_SECONDS", "10"))
 
 
 async def _wrap_fetch(name: str, func, *args, **kwargs) -> tuple[str, dict | list | None]:
-    """Run a sync fetch function in a thread with timeout and graceful failure."""
     try:
         result = await asyncio.wait_for(
             asyncio.to_thread(func, *args, **kwargs),
@@ -34,17 +34,14 @@ async def _wrap_fetch(name: str, func, *args, **kwargs) -> tuple[str, dict | lis
 
 
 async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
-    """Run a complete BUY/PASS research cycle for *symbol*.
-
-    Returns a dict with keys: run_id, symbol, strategy, decision, score, raw_inputs.
-    """
+    """Run a complete BUY/PASS research cycle for *symbol*."""
     from scripts.fetch_fundamentals import fetch_fundamentals
     from scripts.fetch_technicals import fetch_technicals
     from scripts.fetch_news import fetch_news
     from scripts.fetch_news_sentiment import fetch_news_sentiment
     from scripts.fetch_sector import fetch_sector
     from scripts.score_and_decide import score_and_decide
-    from scripts.write_report import write_report, insert_research_run, generate_report_md, derive_confidence
+    from scripts.write_report import insert_research_run, generate_report_md, derive_confidence
 
     # 1. Parallel fetch
     results = await asyncio.gather(
@@ -53,7 +50,6 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
         _wrap_fetch("news", fetch_news, symbol),
         _wrap_fetch("sentiment", fetch_news_sentiment, symbol),
         _wrap_fetch("sector", fetch_sector, symbol),
-        return_exceptions=False,
     )
 
     raw_inputs: dict[str, Any] = {}
@@ -62,105 +58,138 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
             raw_inputs[name] = data
 
     if not raw_inputs:
-        raise RuntimeError(f"All fetches failed for {symbol} — cannot score")
+        raise RuntimeError(f"All fetches failed for {symbol}")
 
-    # 2. Build prompt and score
+    # 2. Build prompt asking for FULL scoring schema
     prompt = _build_prompt(symbol, strategy, raw_inputs)
+    score_result = await score_and_decide(prompt, strategy=strategy)
 
-    if strategy == "large-cap":
-        score_result = await _call_claude_p(prompt)
+    # 3. Extract scores — use validated ScoreOutput when available
+    validated = score_result.get("validated")
+    if validated is not None:
+        # ScoreOutput Pydantic model — extract all 5 dimensions
+        decision  = str(validated.decision).upper()
+        score     = (validated.fundamentals * 0.30 + validated.news_sentiment * 0.20 +
+                     validated.sector_momentum * 0.20 + validated.technicals * 0.20 +
+                     validated.risk * 0.10)
+        fund_score    = validated.fundamentals
+        news_score    = validated.news_sentiment
+        sector_score  = validated.sector_momentum
+        tech_score    = validated.technicals
+        risk_score    = validated.risk
+        rationale     = validated.rationale
+        logger.info("%s scored by %s: %s %.2f", symbol, score_result.get("llm_provider"), decision, score)
     else:
-        score_result = await score_and_decide(prompt)
+        # Fallback: try to extract from raw response text
+        decision, score, fund_score, news_score, sector_score, tech_score, risk_score, rationale = (
+            _parse_raw_response(score_result.get("response", ""))
+        )
+        logger.warning("%s validation failed — fallback parse: %s %.2f", symbol, decision, score)
 
-    # Parse LLM response
-    decision, score = _parse_score_response(score_result["response"])
+    # Apply thresholds from PRD
+    threshold = 0.70 if strategy == "large-cap" else 0.65
+    if score < threshold and decision == "BUY":
+        decision = "PASS"
 
-    # 3. Persist
+    # 4. Persist
     run_id = str(uuid.uuid4())
     full_data = {
         "symbol": symbol,
         "strategy": strategy,
-        "score": score,
+        "score": round(score, 3),
         "decision": decision,
-        "rationale": score_result["response"],
-        "fundamentals": raw_inputs.get("fundamentals"),
-        "technicals": raw_inputs.get("technicals"),
-        "news": raw_inputs.get("news"),
-        "sector": raw_inputs.get("sector"),
+        "confidence": derive_confidence(score),
+        "rationale": rationale,
+        "fundamentals": fund_score,
+        "news_sentiment": news_score,
+        "sector_momentum": sector_score,
+        "technicals": tech_score,
+        "risk": risk_score,
+        "raw_inputs": raw_inputs,
         "dap_run_id": run_id,
+        "llm_provider": score_result.get("llm_provider", ""),
     }
 
     try:
-        confidence = derive_confidence(score)
         report_md = generate_report_md(full_data)
-        insert_research_run(data=full_data, run_id=run_id, report_md=report_md, confidence=confidence)
+        insert_research_run(data=full_data, run_id=run_id, report_md=report_md,
+                            confidence=full_data["confidence"])
     except Exception as exc:
         logger.warning("DB write failed: %s", exc)
 
-    # Human gate: notify trader on BUY decisions
     if decision == "BUY":
         try:
             from cfd.telegram import notify_human_gate
-
-            gate_data = {
-                "decision": decision,
-                "score": score,
-                "confidence": confidence if "confidence" in dir() else "MEDIUM",
-                "rationale": score_result["response"],
-                "fundamentals": raw_inputs.get("fundamentals", {}),
-                "technicals": raw_inputs.get("technicals", {}),
-                "news": raw_inputs.get("news", {}),
-                "sector": raw_inputs.get("sector", {}),
-                "risk": raw_inputs.get("risk", {}),
-            }
-            await notify_human_gate(run_id, symbol, gate_data)
+            await notify_human_gate(run_id, symbol, full_data)
         except Exception as exc:
-            logger.warning("Human gate notification failed: %s", exc)
+            logger.warning("Human gate failed: %s", exc)
 
     return {
         "run_id": run_id,
         "symbol": symbol,
         "strategy": strategy,
         "decision": decision,
-        "score": score,
+        "score": round(score, 3),
+        "fundamentals": fund_score,
+        "news_sentiment": news_score,
+        "sector_momentum": sector_score,
+        "technicals": tech_score,
+        "risk": risk_score,
         "raw_inputs": raw_inputs,
-        "llm_provider": score_result.get("llm_provider", "claude-p" if strategy == "large-cap" else "unknown"),
+        "llm_provider": full_data["llm_provider"],
     }
 
 
 def _build_prompt(symbol: str, strategy: str, raw_inputs: dict) -> str:
-    """Build the scoring prompt from aggregated fetch data."""
+    """Build scoring prompt — asks Gemma4 for the full 5-dimension schema."""
+    threshold = 0.70 if strategy == "large-cap" else 0.65
     return (
-        f"Analyze {symbol} for a {strategy} strategy.\n\n"
-        f"Data:\n{json.dumps(raw_inputs, indent=2, default=str)}\n\n"
-        "Respond with JSON: {\"decision\": \"BUY\" or \"PASS\", \"score\": 0.0-1.0, \"rationale\": \"...\"}"
+        f"You are a financial analyst. Score {symbol} ({strategy} strategy) on 5 dimensions.\n\n"
+        f"Research data:\n{json.dumps(raw_inputs, indent=2, default=str)}\n\n"
+        f"Score each dimension 0.0-1.0. BUY threshold is {threshold} weighted score.\n"
+        "Return ONLY valid JSON:\n"
+        '{"fundamentals": 0.0, "news_sentiment": 0.0, "sector_momentum": 0.0, '
+        '"technicals": 0.0, "risk": 0.0, '
+        '"decision": "BUY or PASS or HOLD or REDUCE", '
+        '"rationale": "2-3 sentences", '
+        '"key_risks": ["risk1"], "key_catalysts": ["catalyst1"]}'
     )
 
 
-def _parse_score_response(response_text: str) -> tuple[str, float]:
-    """Extract decision and score from LLM response text."""
+def _parse_raw_response(text: str) -> tuple:
+    """Last-resort: extract what we can from raw LLM text."""
+    decision, score = "PASS", 0.0
+    fund = news = sector = tech = risk = 0.5
+    rationale = ""
     try:
-        data = json.loads(response_text)
-        decision = data.get("decision", "PASS")
-        score = float(data.get("score", 0.0))
-    except (json.JSONDecodeError, ValueError, TypeError):
-        decision = "PASS"
-        score = 0.0
-    return decision, score
+        m = re.search(r"\{.*\}", text, re.DOTALL)
+        if m:
+            d = json.loads(m.group(0))
+            decision  = str(d.get("decision", "PASS")).upper()
+            fund      = float(d.get("fundamentals", 0.5))
+            news      = float(d.get("news_sentiment", 0.5))
+            sector    = float(d.get("sector_momentum", 0.5))
+            tech      = float(d.get("technicals", 0.5))
+            risk      = float(d.get("risk", 0.5))
+            rationale = str(d.get("rationale", ""))
+            score     = fund*0.30 + news*0.20 + sector*0.20 + tech*0.20 + risk*0.10
+            # Also accept simple {"decision","score"} format
+            if "score" in d:
+                score = float(d["score"])
+    except Exception:
+        pass
+    return decision, round(score, 3), fund, news, sector, tech, risk, rationale
 
 
 async def _call_claude_p(prompt: str) -> dict:
-    """Route LLM call through claude-p bridge for large-cap strategy."""
     url = os.getenv("CLAUDE_P_URL", "http://localhost:8080")
     async with httpx.AsyncClient() as client:
         resp = await client.post(
             f"{url}/v1/chat/completions",
-            json={
-                "model": "claude-p",
-                "messages": [{"role": "user", "content": prompt}],
-            },
-            timeout=120.0,
+            json={"model": "claude-p", "messages": [{"role": "user", "content": prompt}]},
+            timeout=1800.0,
         )
         resp.raise_for_status()
         content = resp.json()["choices"][0]["message"]["content"]
         return {"llm_provider": "claude-p", "response": content}
+
