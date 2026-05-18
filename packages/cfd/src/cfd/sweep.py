@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import asyncio
 import logging
 import os
@@ -67,16 +68,16 @@ def _batch_write_results(results: list[dict[str, Any]], watchlist: str) -> None:
             for r in results:
                 cur.execute(
                     """INSERT INTO cfd_research_runs
-                       (run_id, symbol, strategy, decision, score, watchlist)
-                       VALUES (%s, %s, %s, %s, %s, %s)
+                       (symbol, run_date, strategy, decision, score, confidence, raw_inputs)
+                       VALUES (%s, CURRENT_DATE, %s, %s, %s, %s, %s)
                        ON CONFLICT DO NOTHING""",
                     (
-                        r["run_id"],
                         r["symbol"],
-                        r["strategy"],
-                        r["decision"],
-                        r["score"],
-                        watchlist,
+                        r.get("strategy", watchlist),
+                        r.get("decision", "PASS"),
+                        r.get("score", 0.0),
+                        r.get("confidence", "MEDIUM"),
+                        json.dumps({k: v for k, v in r.items() if k not in ("symbol", "decision", "score", "confidence", "strategy")}),
                     ),
                 )
         conn.commit()
