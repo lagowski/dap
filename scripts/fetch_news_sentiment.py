@@ -5,7 +5,7 @@ symbol_sentiments — that column only holds forex/crypto. WSB posts ARE scraped
 but the classifier discards equity tickers as 'unknown'.
 
 Self-serve approach: regex-scan reddit_posts.title/body and news_articles.title
-for our symbol using PostgreSQL word-boundary operator (\m...\M). Use the
+for our symbol using PostgreSQL word-boundary operator (\\m...\\M). Use the
 per-post sentiment_score (-1 to +1) that Gemini already computed.
 
 Source priority:
