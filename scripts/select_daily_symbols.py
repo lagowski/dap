@@ -173,23 +173,77 @@ def update_watchlist(conn: psycopg.Connection, symbols: list[str]) -> None:
 
 
 def theme_candidates(conn: psycopg.Connection) -> list[str]:
-    """Return symbols from today's top themes in cfd_themes (written by discover_candidates.py)."""
-    from scripts.discover_candidates import find_candidates, THEME_SECTORS
+    """Query cfd_universe for symbols matching today's top themes from cfd_themes table."""
+    # Read top themes detected today by discover_candidates.py
     with conn.cursor() as cur:
         cur.execute(
-            """SELECT theme FROM cfd_themes
-               WHERE detected_at = CURRENT_DATE
-               ORDER BY score DESC LIMIT 5""",
+            """SELECT theme, score FROM cfd_themes
+               WHERE detected_at = CURRENT_DATE AND score > 0
+               ORDER BY score DESC LIMIT 5"""
         )
-        top_themes = [r[0] for r in cur.fetchall()]
+        top_themes = [(r[0], r[1]) for r in cur.fetchall()]
+
+    if not top_themes:
+        logger.info("No themes detected today — skipping theme-driven candidates")
+        return []
+
+    # Inline sector mapping (mirrors discover_candidates.THEME_SECTORS)
+    _THEME_SECTORS: dict[str, list[str]] = {
+        "nuclear_energy":     ["Utilities"],
+        "solar_energy":       ["Utilities"],
+        "renewable_energy":   ["Utilities"],
+        "oil_gas":            ["Energy", "Oil", "Gas"],
+        "ai_tech":            ["Technology", "Software"],
+        "semiconductors":     ["Semiconductors", "Technology"],
+        "quantum":            ["Technology"],
+        "aerospace_defense":  ["Aerospace & Defense"],
+        "space":              ["Aerospace & Defense"],
+        "biotech_pharma":     ["Healthcare", "Biotechnology", "Drug", "Pharmaceuticals"],
+        "ev_auto":            ["Consumer Cyclical", "Auto"],
+        "macro_finance":      ["Financial Services", "Banks", "Insurance"],
+        "trade_industrial":   ["Industrials", "Basic Materials"],
+        "crypto":             ["Financial Services", "Capital Markets"],
+        "fintech":            ["Financial Services", "Credit Services"],
+        "consumer_tech":      ["Consumer Cyclical", "Communication Services"],
+        "media_entertainment":["Communication Services", "Entertainment"],
+        "metals_mining":      ["Basic Materials", "Gold", "Copper", "Steel", "Mining"],
+        "cybersecurity":      ["Technology", "Software"],
+    }
+
+    MAX_PER_THEME = 5
     candidates: list[str] = []
     seen: set[str] = set()
-    for theme in top_themes:
-        for sym in [c["symbol"] for c in find_candidates(conn, theme)]:
+
+    for theme, score in top_themes:
+        sectors = _THEME_SECTORS.get(theme, [])
+        if not sectors:
+            continue
+        conditions = []
+        params: list[object] = []
+        for s in sectors:
+            conditions.append("(sector ILIKE %s OR industry ILIKE %s)")
+            params.extend([f"%{s}%", f"%{s}%"])
+        where = " OR ".join(conditions)
+        params += [2.0, 500.0, 500_000_000, MAX_PER_THEME * 3]
+        sql = f"""
+            SELECT symbol FROM cfd_universe
+            WHERE active = TRUE AND region = 'US' AND enriched_at IS NOT NULL
+              AND ({where})
+              AND (price_usd IS NULL OR price_usd BETWEEN %s AND %s)
+              AND (market_cap IS NULL OR market_cap >= %s)
+            ORDER BY market_cap ASC NULLS LAST LIMIT %s
+        """
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            syms = [r[0] for r in cur.fetchall()]
+        if syms:
+            logger.info("Theme %-25s score=%-4d → %s", theme, score, syms[:MAX_PER_THEME])
+        for sym in syms[:MAX_PER_THEME]:
             if sym not in seen:
                 candidates.append(sym)
                 seen.add(sym)
-    logger.info("Theme-driven candidates (%d themes): %s", len(top_themes), candidates)
+
+    logger.info("Theme-driven candidates (%d themes, %d symbols): %s", len(top_themes), len(candidates), candidates)
     return candidates
 
 
