@@ -38,7 +38,7 @@ NEWS_LOOKBACK_HOURS = int(os.getenv("NEWS_LOOKBACK_HOURS", "48"))
 
 # Price range for "discovery" candidates (cheap enough to be interesting)
 MIN_PRICE = float(os.getenv("DISCOVERY_MIN_PRICE", "2.0"))
-MAX_PRICE = float(os.getenv("DISCOVERY_MAX_PRICE", "150.0"))
+MAX_PRICE = float(os.getenv("DISCOVERY_MAX_PRICE", "500.0"))
 MIN_MARKET_CAP = int(os.getenv("DISCOVERY_MIN_MARKET_CAP", "500_000_000"))   # $500M
 MAX_CANDIDATES_PER_THEME = int(os.getenv("MAX_CANDIDATES_PER_THEME", "5"))
 
@@ -137,26 +137,27 @@ KEYWORD_THEMES: dict[str, str] = {
 }
 
 # theme → yfinance sector/industry strings to match against cfd_universe
+# Mapped to ACTUAL yfinance sector + industry strings (verified from cfd_universe)
 THEME_SECTORS: dict[str, list[str]] = {
-    "nuclear_energy":     ["Utilities", "Uranium", "Nuclear"],
-    "solar_energy":       ["Solar", "Utilities", "Renewable"],
-    "renewable_energy":   ["Utilities", "Renewable", "Solar", "Wind"],
+    "nuclear_energy":     ["Utilities"],
+    "solar_energy":       ["Utilities"],
+    "renewable_energy":   ["Utilities"],
     "oil_gas":            ["Energy", "Oil", "Gas"],
-    "ai_tech":            ["Technology", "Software", "Cloud", "Internet"],
-    "semiconductors":     ["Semiconductors", "Technology", "Electronic"],
-    "quantum":            ["Technology", "Quantum"],
-    "aerospace_defense":  ["Aerospace", "Defense", "Industrials"],
-    "space":              ["Aerospace", "Space", "Defense"],
-    "biotech_pharma":     ["Biotechnology", "Pharmaceuticals", "Healthcare", "Drug"],
-    "ev_auto":            ["Auto", "Electric", "Automotive", "Battery"],
-    "macro_finance":      ["Banking", "Financial", "Insurance"],
-    "trade_industrial":   ["Industrials", "Manufacturing", "Materials"],
-    "crypto":             ["Financial", "Crypto", "Blockchain", "Bitcoin"],
-    "fintech":            ["Financial", "Fintech", "Payments"],
-    "consumer_tech":      ["Consumer", "Retail", "E-Commerce", "Internet"],
-    "media_entertainment":["Entertainment", "Media", "Gaming", "Streaming"],
-    "metals_mining":      ["Materials", "Mining", "Gold", "Silver", "Copper"],
-    "cybersecurity":      ["Technology", "Security", "Cybersecurity", "Software"],
+    "ai_tech":            ["Technology", "Software", "Information Technology Services"],
+    "semiconductors":     ["Semiconductors", "Technology"],
+    "quantum":            ["Technology"],
+    "aerospace_defense":  ["Aerospace & Defense"],          # exact yfinance industry
+    "space":              ["Aerospace & Defense"],
+    "biotech_pharma":     ["Healthcare", "Biotechnology", "Drug Manufacturers", "Pharmaceuticals"],
+    "ev_auto":            ["Consumer Cyclical", "Auto"],
+    "macro_finance":      ["Financial Services", "Banks", "Insurance"],
+    "trade_industrial":   ["Industrials", "Basic Materials"],
+    "crypto":             ["Financial Services", "Capital Markets"],
+    "fintech":            ["Financial Services", "Credit Services", "Capital Markets"],
+    "consumer_tech":      ["Consumer Cyclical", "Communication Services"],
+    "media_entertainment":["Communication Services", "Entertainment"],
+    "metals_mining":      ["Basic Materials", "Gold", "Copper", "Steel", "Mining"],
+    "cybersecurity":      ["Technology", "Software"],
 }
 
 
