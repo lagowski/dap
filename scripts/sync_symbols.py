@@ -1,4 +1,8 @@
-"""Fetch CFD_STOCK symbols from MT5 gateway and upsert into cfd_symbols table."""
+"""Fetch CFD_STOCK symbols from MT5 gateway and upsert into cfd_universe table.
+
+cfd_symbols was a roadmap artifact superseded by cfd_universe (canonical catalogue).
+This script now writes to cfd_universe so the live catalogue stays up to date.
+"""
 
 from __future__ import annotations
 
@@ -26,8 +30,7 @@ def _get_connection_string() -> str:
 
 
 def sync_symbols() -> None:
-    """Fetch all CFD_STOCK symbols from MT5 and upsert into cfd_symbols."""
-    # Fetch symbols from gateway
+    """Fetch all CFD_STOCK symbols from MT5 and upsert into cfd_universe."""
     try:
         resp = httpx.get(SYMBOLS_ENDPOINT, timeout=30.0)
         resp.raise_for_status()
@@ -39,19 +42,23 @@ def sync_symbols() -> None:
         sys.exit(1)
 
     symbols: list[dict[str, str]] = resp.json()
-
-    # Filter to CFD_STOCK only
     cfd_stocks = [s for s in symbols if s.get("asset_class") == "CFD_STOCK"]
 
-    # Upsert into database
+    # Upsert into cfd_universe — the canonical symbol catalogue
+    # mt5_name preserved from MT5 response; enrich_universe.py fills sector/market_cap later
     upsert_sql = (
-        "INSERT INTO cfd_symbols (symbol, asset_class, last_sync) "
-        "VALUES (%s, %s, now()) "
+        "INSERT INTO cfd_universe (symbol, mt5_name, exchange, active) "
+        "VALUES (%s, %s, %s, true) "
         "ON CONFLICT (symbol) DO UPDATE SET "
-        "asset_class = EXCLUDED.asset_class, last_sync = now()"
+        "mt5_name = EXCLUDED.mt5_name, "
+        "exchange  = COALESCE(EXCLUDED.exchange, cfd_universe.exchange), "
+        "active    = true"
     )
 
-    params = [(s["symbol"], s["asset_class"]) for s in cfd_stocks]
+    params = [
+        (s["symbol"], s.get("mt5_name", s["symbol"]), s.get("exchange"))
+        for s in cfd_stocks
+    ]
 
     conninfo = _get_connection_string()
     with psycopg.connect(conninfo) as conn:
@@ -59,7 +66,7 @@ def sync_symbols() -> None:
             cur.executemany(upsert_sql, params)
         conn.commit()
 
-    print(f"Synced {len(cfd_stocks)} CFD stocks")
+    print(f"Synced {len(cfd_stocks)} CFD stocks to cfd_universe")
 
 
 if __name__ == "__main__":

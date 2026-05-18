@@ -91,7 +91,7 @@ def test_upserts_with_on_conflict_do_update(
     mock_get: MagicMock,
     mock_connect: MagicMock,
 ) -> None:
-    """SQL contains INSERT INTO cfd_symbols ... ON CONFLICT (symbol) DO UPDATE."""
+    """SQL contains INSERT INTO cfd_universe ... ON CONFLICT (symbol) DO UPDATE."""
     from scripts.sync_symbols import sync_symbols
 
     mock_get.return_value = _mock_response(_make_symbols())
@@ -105,7 +105,7 @@ def test_upserts_with_on_conflict_do_update(
     sync_symbols()
 
     sql = cur.executemany.call_args[0][0]
-    assert "INSERT INTO cfd_symbols" in sql
+    assert "INSERT INTO cfd_universe" in sql
     assert "ON CONFLICT (symbol) DO UPDATE" in sql
 
 
@@ -115,7 +115,7 @@ def test_last_sync_timestamp_set_on_upsert(
     mock_get: MagicMock,
     mock_connect: MagicMock,
 ) -> None:
-    """Upsert SQL includes last_sync in the SET clause."""
+    """Upsert SQL includes mt5_name in the SET clause."""
     from scripts.sync_symbols import sync_symbols
 
     mock_get.return_value = _mock_response(_make_symbols())
@@ -129,7 +129,7 @@ def test_last_sync_timestamp_set_on_upsert(
     sync_symbols()
 
     sql = cur.executemany.call_args[0][0]
-    assert "last_sync" in sql
+    assert "mt5_name" in sql
 
 
 @patch("scripts.sync_symbols.psycopg.connect")
