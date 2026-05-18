@@ -187,8 +187,9 @@ def theme_candidates(conn: psycopg.Connection) -> list[str]:
         logger.info("No themes detected today — skipping theme-driven candidates")
         return []
 
-    # Inline sector mapping (mirrors discover_candidates.THEME_SECTORS)
-    _THEME_SECTORS: dict[str, list[str]] = {
+    # Label-based mapping (mirrors discover_candidates.THEME_LABELS)
+    # Uses labels[] GIN index — much faster than ILIKE
+    _THEME_LABELS: dict[str, list[str]] = {
         "nuclear_energy":     ["Utilities"],
         "solar_energy":       ["Utilities"],
         "renewable_energy":   ["Utilities"],
@@ -215,20 +216,15 @@ def theme_candidates(conn: psycopg.Connection) -> list[str]:
     seen: set[str] = set()
 
     for theme, score in top_themes:
-        sectors = _THEME_SECTORS.get(theme, [])
+        sectors = _THEME_LABELS.get(theme, [])
         if not sectors:
             continue
-        conditions = []
-        params: list[object] = []
-        for s in sectors:
-            conditions.append("(sector ILIKE %s OR industry ILIKE %s)")
-            params.extend([f"%{s}%", f"%{s}%"])
-        where = " OR ".join(conditions)
-        params += [2.0, 500.0, 500_000_000, MAX_PER_THEME * 3]
-        sql = f"""
+        theme_labels = _THEME_LABELS.get(theme, sectors)
+        params: list[object] = [theme_labels, 2.0, 500.0, 500_000_000, MAX_PER_THEME * 3]
+        sql = """
             SELECT symbol FROM cfd_universe
-            WHERE active = TRUE AND region = 'US' AND enriched_at IS NOT NULL
-              AND ({where})
+            WHERE active = TRUE AND region = 'US'
+              AND labels && %s::text[]
               AND (price_usd IS NULL OR price_usd BETWEEN %s AND %s)
               AND (market_cap IS NULL OR market_cap >= %s)
             ORDER BY market_cap ASC NULLS LAST LIMIT %s

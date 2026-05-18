@@ -238,29 +238,46 @@ def themes_from_finnhub() -> tuple[Counter, dict]:
 # Candidate discovery
 # ---------------------------------------------------------------------------
 
+# Theme → labels mapping (matches label_universe.py INDUSTRY_THEME rules)
+THEME_LABELS: dict[str, list[str]] = {
+    "nuclear_energy":    ["nuclear_energy", "utilities_electric"],
+    "solar_energy":      ["solar_energy", "renewables"],
+    "renewable_energy":  ["renewables", "solar_energy"],
+    "oil_gas":           ["oil_gas", "energy"],
+    "ai_tech":           ["ai_chips", "software", "cloud", "tech"],
+    "semiconductors":    ["semiconductors", "ai_chips"],
+    "quantum":           ["tech", "software"],
+    "aerospace_defense": ["defense", "aerospace"],
+    "space":             ["defense", "aerospace"],
+    "biotech_pharma":    ["biotech", "pharma", "medtech"],
+    "ev_auto":           ["auto_ev", "ev"],
+    "macro_finance":     ["banking", "finance", "capital_markets"],
+    "trade_industrial":  ["industrials", "manufacturing", "metals"],
+    "crypto":            ["fintech", "capital_markets", "crypto"],
+    "fintech":           ["fintech", "banking"],
+    "consumer_tech":     ["ecommerce", "social_media", "consumer"],
+    "media_entertainment":["entertainment", "gaming", "media"],
+    "metals_mining":     ["gold_mining", "copper_mining", "steel", "metals"],
+    "cybersecurity":     ["cybersecurity", "software"],
+}
+
+
 def find_candidates(conn: psycopg.Connection, theme: str) -> list[dict]:
-    """Return cfd_universe symbols matching this theme's sectors."""
-    sectors = THEME_SECTORS.get(theme, [])
-    if not sectors:
+    """Return cfd_universe symbols whose labels array contains a theme label.
+    Uses GIN index on labels[] for fast lookup — no ILIKE needed.
+    """
+    theme_labels = THEME_LABELS.get(theme, THEME_SECTORS.get(theme, []))
+    if not theme_labels:
         return []
 
-    # Build ILIKE conditions for sector + industry
-    conditions = []
-    params = []
-    for s in sectors:
-        conditions.append("(sector ILIKE %s OR industry ILIKE %s)")
-        params.extend([f"%{s}%", f"%{s}%"])
-
-    where = " OR ".join(conditions)
-    sql = f"""
+    params: list[object] = [theme_labels]
+    sql = """
         SELECT symbol, description, sector, industry, price_usd, market_cap
         FROM cfd_universe
         WHERE active = TRUE
           AND region = 'US'
-          AND enriched_at IS NOT NULL
-          AND ({where})
+          AND labels && %s::text[]
     """
-    # Price filter
     if MIN_PRICE > 0:
         sql += " AND (price_usd IS NULL OR price_usd >= %s)"
         params.append(MIN_PRICE)
@@ -272,14 +289,13 @@ def find_candidates(conn: psycopg.Connection, theme: str) -> list[dict]:
         params.append(MIN_MARKET_CAP)
 
     sql += " ORDER BY market_cap ASC NULLS LAST LIMIT %s"
-    params.append(MAX_CANDIDATES_PER_THEME * 3)  # fetch more, sort later
+    params.append(MAX_CANDIDATES_PER_THEME * 3)
 
     with conn.cursor() as cur:
         cur.execute(sql, params)
         cols = [d[0] for d in cur.description]
         rows = [dict(zip(cols, r)) for r in cur.fetchall()]
 
-    # Prefer smaller market cap (more "discovery" potential)
     rows.sort(key=lambda r: (r.get("market_cap") or 999_999_999_999))
     return rows[:MAX_CANDIDATES_PER_THEME]
 
