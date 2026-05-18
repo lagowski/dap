@@ -86,6 +86,7 @@ OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma4:e2b")
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 DEEPSEEK_API_URL = os.getenv("DEEPSEEK_API_URL", "https://api.deepseek.com/v1")
+CLAUDE_BRIDGE_URL = os.getenv("CLAUDE_BRIDGE_URL", "http://localhost:3580")
 LLM_TIMEOUT_SECONDS = int(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
 
 
@@ -115,9 +116,22 @@ async def _call_deepseek(client: httpx.AsyncClient, prompt: str) -> str:
     return resp.json()["choices"][0]["message"]["content"]
 
 
+async def _call_claude_bridge(client: httpx.AsyncClient, prompt: str) -> str:
+    """Call claude-p bridge via /v1/messages endpoint."""
+    bridge_url = os.getenv("CLAUDE_BRIDGE_URL", "http://localhost:3580")
+    resp = await client.post(
+        f"{bridge_url}/v1/messages",
+        json={"messages": [{"role": "user", "content": prompt}]},
+        timeout=60.0,
+    )
+    resp.raise_for_status()
+    return resp.json()["content"][0]["text"]
+
+
 async def score_and_decide(
     prompt: str,
     *,
+    strategy: str = "small-cap",
     db_session: AsyncSession | None = None,
     run_id: int | None = None,
 ) -> dict:
@@ -130,50 +144,85 @@ async def score_and_decide(
     deepseek_key = os.getenv("DEEPSEEK_API_KEY", "")
 
     async with httpx.AsyncClient() as client:
-        # --- primary: Gemma4 via Ollama ---
-        try:
-            response_text = await asyncio.wait_for(
-                _call_gemma4(client, prompt),
-                timeout=timeout,
-            )
-            llm_provider = "gemma4"
-        except (asyncio.TimeoutError, Exception) as exc:
-            is_timeout = isinstance(exc, asyncio.TimeoutError)
-            if is_timeout:
-                logger.warning(
-                    "Gemma4 timeout after %ds, falling back to DeepSeek", timeout
-                )
-            else:
-                logger.warning(
-                    "Gemma4 error (%s), falling back to DeepSeek", exc
-                )
-
-            # --- fallback: DeepSeek ---
+        if strategy == "large-cap":
+            # --- primary: claude-p bridge ---
             try:
-                # Re-read env so tests can monkeypatch between calls
-                resp = await client.post(
-                    f"{deepseek_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {deepseek_key}"},
-                    json={
-                        "model": "deepseek-chat",
-                        "messages": [{"role": "user", "content": prompt}],
-                    },
-                    timeout=60.0,
+                response_text = await _call_claude_bridge(client, prompt)
+                llm_provider = "claude-p"
+            except (httpx.ConnectError, httpx.TimeoutException) as exc:
+                logger.warning(
+                    "claude-p bridge error (%s), falling back to DeepSeek", exc
                 )
-                resp.raise_for_status()
-                response_text = resp.json()["choices"][0]["message"]["content"]
-                llm_provider = "deepseek"
-            except Exception as ds_exc:
-                raise RuntimeError(
-                    f"Both Gemma4 and DeepSeek failed. "
-                    f"Gemma4: {exc}; DeepSeek: {ds_exc}"
-                ) from ds_exc
+                # --- fallback: DeepSeek ---
+                try:
+                    resp = await client.post(
+                        f"{deepseek_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {deepseek_key}"},
+                        json={
+                            "model": "deepseek-chat",
+                            "messages": [{"role": "user", "content": prompt}],
+                        },
+                        timeout=60.0,
+                    )
+                    resp.raise_for_status()
+                    response_text = resp.json()["choices"][0]["message"]["content"]
+                    llm_provider = "deepseek"
+                except Exception as ds_exc:
+                    raise RuntimeError(
+                        f"Both claude-p bridge and DeepSeek failed. "
+                        f"Bridge: {exc}; DeepSeek: {ds_exc}"
+                    ) from ds_exc
+        else:
+            # --- primary: Gemma4 via Ollama ---
+            try:
+                response_text = await asyncio.wait_for(
+                    _call_gemma4(client, prompt),
+                    timeout=timeout,
+                )
+                llm_provider = "gemma4"
+            except (asyncio.TimeoutError, Exception) as exc:
+                is_timeout = isinstance(exc, asyncio.TimeoutError)
+                if is_timeout:
+                    logger.warning(
+                        "Gemma4 timeout after %ds, falling back to DeepSeek",
+                        timeout,
+                    )
+                else:
+                    logger.warning(
+                        "Gemma4 error (%s), falling back to DeepSeek", exc
+                    )
+
+                # --- fallback: DeepSeek ---
+                try:
+                    resp = await client.post(
+                        f"{deepseek_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {deepseek_key}"},
+                        json={
+                            "model": "deepseek-chat",
+                            "messages": [
+                                {"role": "user", "content": prompt},
+                            ],
+                        },
+                        timeout=60.0,
+                    )
+                    resp.raise_for_status()
+                    response_text = resp.json()["choices"][0]["message"][
+                        "content"
+                    ]
+                    llm_provider = "deepseek"
+                except Exception as ds_exc:
+                    raise RuntimeError(
+                        f"Both Gemma4 and DeepSeek failed. "
+                        f"Gemma4: {exc}; DeepSeek: {ds_exc}"
+                    ) from ds_exc
 
         # --- validate LLM response against ScoreOutput schema ---
         async def _retry_llm(fix_prompt: str) -> str:
             """Re-call the same provider that produced the first response."""
             if llm_provider == "gemma4":
                 return await _call_gemma4(client, fix_prompt)
+            if llm_provider == "claude-p":
+                return await _call_claude_bridge(client, fix_prompt)
             resp = await client.post(
                 f"{deepseek_url}/chat/completions",
                 headers={"Authorization": f"Bearer {deepseek_key}"},

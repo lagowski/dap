@@ -48,6 +48,15 @@ def _deepseek_500() -> httpx.Response:
     )
 
 
+def _claude_bridge_ok(text_body: str = '{"signal":"BUY"}') -> httpx.Response:
+    """Fake successful claude-p bridge response."""
+    return httpx.Response(
+        200,
+        json={"content": [{"text": text_body}]},
+        request=httpx.Request("POST", "http://localhost:3580/v1/messages"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -301,3 +310,133 @@ async def test_validate_llm_response_double_invalid():
 
     assert exc_info.value.first_response == "bad json"
     assert exc_info.value.second_response == "still not valid"
+
+
+# ---------------------------------------------------------------------------
+# claude-p bridge / strategy routing tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_large_cap_routes_to_claude_bridge(monkeypatch):
+    """strategy='large-cap' → bridge called, Gemma4 NOT called."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+
+    ollama_called = False
+
+    async def mock_post(self, url, **kwargs):
+        nonlocal ollama_called
+        if "/api/generate" in url:
+            ollama_called = True
+            return _ollama_ok()
+        if "/v1/messages" in url:
+            return _claude_bridge_ok()
+        return _deepseek_ok()
+
+    with patch.object(httpx.AsyncClient, "post", new=mock_post):
+        from scripts.score_and_decide import score_and_decide
+
+        result = await score_and_decide("test prompt", strategy="large-cap")
+
+    assert result["llm_provider"] == "claude-p"
+    assert not ollama_called
+
+
+@pytest.mark.asyncio
+async def test_large_cap_bridge_unavailable_falls_back_to_deepseek(
+    monkeypatch, caplog
+):
+    """Bridge raises ConnectError → DeepSeek fallback activates."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+
+    async def mock_post(self, url, **kwargs):
+        if "/v1/messages" in url:
+            raise httpx.ConnectError("Connection refused")
+        if "/chat/completions" in url:
+            return _deepseek_ok()
+        return _ollama_ok()
+
+    import logging
+
+    with (
+        patch.object(httpx.AsyncClient, "post", new=mock_post),
+        caplog.at_level(logging.WARNING),
+    ):
+        from scripts.score_and_decide import score_and_decide
+
+        result = await score_and_decide("test prompt", strategy="large-cap")
+
+    assert result["llm_provider"] == "deepseek"
+    assert "falling back to DeepSeek" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_large_cap_bridge_timeout_falls_back_to_deepseek(monkeypatch):
+    """Bridge raises TimeoutException → DeepSeek fallback activates."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+
+    async def mock_post(self, url, **kwargs):
+        if "/v1/messages" in url:
+            raise httpx.TimeoutException("read timed out")
+        if "/chat/completions" in url:
+            return _deepseek_ok()
+        return _ollama_ok()
+
+    with patch.object(httpx.AsyncClient, "post", new=mock_post):
+        from scripts.score_and_decide import score_and_decide
+
+        result = await score_and_decide("test prompt", strategy="large-cap")
+
+    assert result["llm_provider"] == "deepseek"
+
+
+@pytest.mark.asyncio
+async def test_default_strategy_skips_bridge(monkeypatch):
+    """strategy='small-cap' → Gemma4 called, bridge NOT called."""
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "10")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+
+    bridge_called = False
+
+    async def mock_post(self, url, **kwargs):
+        nonlocal bridge_called
+        if "/v1/messages" in url:
+            bridge_called = True
+            return _claude_bridge_ok()
+        if "/api/generate" in url:
+            return _ollama_ok()
+        return _deepseek_ok()
+
+    with patch.object(httpx.AsyncClient, "post", new=mock_post):
+        from scripts.score_and_decide import score_and_decide
+
+        result = await score_and_decide("test prompt", strategy="small-cap")
+
+    assert result["llm_provider"] == "gemma4"
+    assert not bridge_called
+
+
+@pytest.mark.asyncio
+async def test_claude_bridge_url_env_respected(monkeypatch):
+    """CLAUDE_BRIDGE_URL env var is used for the bridge POST."""
+    monkeypatch.setenv("CLAUDE_BRIDGE_URL", "http://custom:9999")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+
+    captured_urls: list[str] = []
+
+    async def mock_post(self, url, **kwargs):
+        captured_urls.append(url)
+        if "/v1/messages" in url:
+            return _claude_bridge_ok()
+        if "/api/generate" in url:
+            return _ollama_ok()
+        return _deepseek_ok()
+
+    with patch.object(httpx.AsyncClient, "post", new=mock_post):
+        from scripts.score_and_decide import score_and_decide
+
+        await score_and_decide("test prompt", strategy="large-cap")
+
+    bridge_urls = [u for u in captured_urls if "/v1/messages" in u]
+    assert bridge_urls
+    assert bridge_urls[0].startswith("http://custom:9999/v1/messages")
