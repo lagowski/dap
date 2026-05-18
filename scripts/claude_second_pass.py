@@ -200,21 +200,33 @@ def main() -> None:
     if not results:
         return
 
-    # Telegram message
-    lines = [f"🤖 Claude deep-dive — {date.today()} BUY signals\n"]
-    for run, r in sorted(results, key=lambda x: x[1].get("score", 0), reverse=True):
-        sym    = run["symbol"]
-        g_sc   = run["score"]
-        c_sc   = r.get("score", 0.0)
-        c_dec  = r.get("decision", "?")
-        vs     = r.get("vs_gemma4", "?")
-        conf   = r.get("confidence", "?")
-        concern = r.get("key_concern", "")
-        emoji  = score_emoji(c_sc)
-        arrow  = {"agrees": "→", "upgrades": "↑", "downgrades": "↓"}.get(vs, "→")
+    # Split into confirmed BUYs vs downgrades
+    confirmed = [(run, r) for run, r in results if r.get("decision") == "BUY"]
+    reviewed  = len(results)
+
+    if not confirmed:
+        # No confirmed BUYs — send a single summary line, no noise
+        send_telegram(
+            f"🤖 Claude reviewed {reviewed} Gemma4 BUY signal{'s' if reviewed != 1 else ''} — "
+            f"0 confirmed. No action today."
+        )
+        logger.info("Claude: 0/%d signals confirmed as BUY", reviewed)
+        return
+
+    # Only show confirmed BUYs
+    lines = [f"🤖 Claude confirmed BUYs — {date.today()} ({len(confirmed)}/{reviewed} signals)\n"]
+    for run, r in sorted(confirmed, key=lambda x: x[1].get("score", 0), reverse=True):
+        sym     = run["symbol"]
+        g_sc    = run["score"]
+        c_sc    = r.get("score", 0.0)
+        conf    = r.get("confidence", "?")
+        catalyst = (r.get("key_catalysts") or [""])[0] if isinstance(r.get("key_catalysts"), list) else ""
+        concern  = r.get("key_concern", "")
+        emoji   = score_emoji(c_sc)
         lines.append(
-            f"{emoji} {sym}  Gemma4:{g_sc:.2f} {arrow} Claude:{c_sc:.2f} {c_dec} ({conf})\n"
-            f"   ⚠️ {concern}"
+            f"{emoji} {sym}  Gemma4:{g_sc:.2f} ✓ Claude:{c_sc:.2f} BUY ({conf})\n"
+            + (f"   💡 {catalyst}\n" if catalyst else "")
+            + (f"   ⚠️ {concern}" if concern else "")
         )
 
     send_telegram("\n".join(lines))
