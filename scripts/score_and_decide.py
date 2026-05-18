@@ -26,17 +26,19 @@ logger = logging.getLogger(__name__)
 
 
 class ScoreOutput(BaseModel):
-    """Validated LLM scoring output."""
+    """Validated LLM scoring output. All sub-scores optional for Gemma4 compat."""
 
-    fundamentals: float = Field(ge=0.0, le=1.0)
-    news_sentiment: float = Field(ge=0.0, le=1.0)
-    sector_momentum: float = Field(ge=0.0, le=1.0)
-    technicals: float = Field(ge=0.0, le=1.0)
-    risk: float = Field(ge=0.0, le=1.0)
-    decision: str
-    rationale: str
-    key_risks: list[str]
-    key_catalysts: list[str]
+    model_config = {"extra": "ignore"}
+
+    fundamentals: float = Field(default=0.5, ge=0.0, le=1.0)
+    news_sentiment: float = Field(default=0.5, ge=0.0, le=1.0)
+    sector_momentum: float = Field(default=0.5, ge=0.0, le=1.0)
+    technicals: float = Field(default=0.5, ge=0.0, le=1.0)
+    risk: float = Field(default=0.5, ge=0.0, le=1.0)
+    decision: str = "PASS"
+    rationale: str = ""
+    key_risks: list[str] = Field(default_factory=list)
+    key_catalysts: list[str] = Field(default_factory=list)
 
 
 class ScoreValidationError(Exception):
@@ -61,6 +63,14 @@ async def validate_llm_response(
     a second attempt is made by asking the LLM to fix its JSON.  If both
     attempts fail, ``ScoreValidationError`` is raised.
     """
+    import re as _re
+    # Extract first JSON object from text (Gemma4 may wrap JSON in prose)
+    _json_match = _re.search(r"\{[^{}]*(?:\{[^{}]*\}[^{}]*)?\}", raw, _re.DOTALL)
+    _candidate = _json_match.group(0) if _json_match else raw
+    try:
+        return ScoreOutput.model_validate_json(_candidate)
+    except (ValidationError, ValueError):
+        pass
     try:
         return ScoreOutput.model_validate_json(raw)
     except (ValidationError, ValueError):
@@ -71,8 +81,12 @@ async def validate_llm_response(
 
     fix_prompt = (
         "Your previous JSON was invalid. Return ONLY valid JSON matching "
-        f"this schema:\n{ScoreOutput.model_json_schema()}\n\n"
-        f"Original response:\n{raw}"
+        f"this schema:
+{ScoreOutput.model_json_schema()}
+
+"
+        f"Original response:
+{raw}"
     )
     second_raw = await retry_llm(fix_prompt)
 
