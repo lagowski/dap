@@ -75,6 +75,8 @@ async def run_sweep(
     *,
     concurrency: int = 5,
     dry_run: bool = False,
+    slice_start: int = 0,
+    slice_end: int = 0,
     _fetch_watchlist=None,
     _batch_write=None,
     _send_message=None,
@@ -83,6 +85,9 @@ async def run_sweep(
 
     Parameters
     ----------
+    slice_start, slice_end:
+        When ``slice_end > slice_start`` only ``symbols[slice_start:slice_end]``
+        are processed.  Used for parallel Contabo dispatch.
     _fetch_watchlist, _batch_write, _send_message:
         Test injection points — when ``None`` the real implementations are used.
     """
@@ -91,6 +96,8 @@ async def run_sweep(
     send_fn = _send_message or send_message
 
     symbols = fetch_fn(watchlist)
+    if slice_end > slice_start:
+        symbols = symbols[slice_start:slice_end]
 
     if dry_run:
         for sym in symbols:
@@ -167,13 +174,21 @@ def main() -> int:
     parser.add_argument("--watchlist", required=True, help="Watchlist name (e.g. small-cap-tech)")
     parser.add_argument("--dry-run", action="store_true", help="Print symbols without running")
     parser.add_argument("--concurrency", type=int, default=5, help="Max concurrent research tasks")
+    parser.add_argument("--slice-start", type=int, default=0, help="Symbol slice start index (inclusive)")
+    parser.add_argument("--slice-end",   type=int, default=0, help="Symbol slice end index (exclusive); 0 = no slice")
     args = parser.parse_args()
 
     import sys
 
     try:
         result = asyncio.run(
-            run_sweep(args.watchlist, concurrency=args.concurrency, dry_run=args.dry_run)
+            run_sweep(
+                args.watchlist,
+                concurrency=args.concurrency,
+                dry_run=args.dry_run,
+                slice_start=args.slice_start,
+                slice_end=args.slice_end,
+            )
         )
         if not args.dry_run:
             logger.info(

@@ -22,8 +22,16 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
-DATABASE_URL = os.getenv("DATABASE_URL", "")
-WATCHLIST    = os.getenv("TARGET_WATCHLIST", "daily")
+DATABASE_URL     = os.getenv("DATABASE_URL", "")
+WATCHLIST        = os.getenv("TARGET_WATCHLIST", "daily")
+CONTABO_MACHINES = [
+    m.strip()
+    for m in os.getenv("CFD_CONTABO_MACHINES", "contabo-01,contabo-02,contabo-04").split(",")
+    if m.strip()
+]
+# When >= 3 Contabo machines are available, split the watchlist into 3 slices
+# so each machine handles ~30 symbols in parallel.
+CONTABO_COUNT = int(os.getenv("CONTABO_COUNT", "1"))
 
 
 def workload_type_exists(conn: psycopg.Connection) -> bool:
@@ -36,8 +44,12 @@ def workload_type_exists(conn: psycopg.Connection) -> bool:
 
 
 def insert_cfd_job(conn: psycopg.Connection, watchlist: str) -> int:
-    """Insert one cfd_sweep job into training_jobs. Returns the new job id."""
-    job_id_str = f"cfd_sweep_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+    """Insert one cfd_sweep job into training_jobs. Returns the new job id.
+
+    The *watchlist* value is stored in the ``symbol`` column and is used by
+    the Orchestrator / run_cfd_sweep.sh to identify which watchlist (or slice)
+    to process.  Examples: ``"daily"``, ``"daily_0_30"``, ``"daily_30_60"``.
+    """
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO training_jobs
@@ -46,7 +58,7 @@ def insert_cfd_job(conn: psycopg.Connection, watchlist: str) -> int:
                VALUES (%s, %s, %s, %s, %s, %s, %s)
                RETURNING id""",
             (
-                watchlist,      # symbol  — watchlist name
+                watchlist,      # symbol  — watchlist name (or slice name)
                 "long",         # direction — convention
                 "cfd_sweep",    # signal_name
                 "D1",           # timeframe
@@ -58,6 +70,20 @@ def insert_cfd_job(conn: psycopg.Connection, watchlist: str) -> int:
         row = cur.fetchone()
     conn.commit()
     return row[0] if row else -1
+
+
+def _sliced_watchlist_names(base_watchlist: str) -> list[str]:
+    """Return three slice names for parallel Contabo dispatch.
+
+    Slices are named ``<watchlist>_0_30``, ``<watchlist>_30_60``,
+    ``<watchlist>_60_90``.  run_cfd_sweep.sh parses the ``_N_M`` suffix and
+    passes ``--slice-start N --slice-end M`` to cfd.sweep.
+    """
+    return [
+        f"{base_watchlist}_0_30",
+        f"{base_watchlist}_30_60",
+        f"{base_watchlist}_60_90",
+    ]
 
 
 def fallback_direct_sweep(watchlist: str) -> None:
@@ -79,13 +105,25 @@ def main() -> None:
             fallback_direct_sweep(watchlist)
             return  # unreachable — fallback exits
 
-        job_id = insert_cfd_job(conn, watchlist)
-
-    logger.info(
-        "Inserted cfd_sweep job id=%d for watchlist='%s' — "
-        "Orchestrator will dispatch to available Contabo",
-        job_id, watchlist,
-    )
+        if CONTABO_COUNT >= 3:
+            # Insert 3 sliced jobs so each Contabo handles ~30 symbols in parallel
+            slice_names = _sliced_watchlist_names(watchlist)
+            job_ids = []
+            for name in slice_names:
+                job_id = insert_cfd_job(conn, name)
+                job_ids.append(job_id)
+            logger.info(
+                "Inserted %d sliced cfd_sweep jobs (ids=%s) for watchlist='%s' "
+                "— CONTABO_COUNT=%d; Orchestrator will dispatch in parallel",
+                len(job_ids), job_ids, watchlist, CONTABO_COUNT,
+            )
+        else:
+            job_id = insert_cfd_job(conn, watchlist)
+            logger.info(
+                "Inserted cfd_sweep job id=%d for watchlist='%s' — "
+                "Orchestrator will dispatch to available Contabo",
+                job_id, watchlist,
+            )
 
 
 if __name__ == "__main__":

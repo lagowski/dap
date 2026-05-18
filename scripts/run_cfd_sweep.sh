@@ -17,6 +17,13 @@ set -euo pipefail
 WATCHLIST="${1:-daily}"
 SLICE_START="${2:-}"
 SLICE_END="${3:-}"
+
+# Parse "daily_0_30" → WATCHLIST=daily SLICE_START=0 SLICE_END=30
+if [[ "$WATCHLIST" =~ ^(.+)_([0-9]+)_([0-9]+)$ ]]; then
+    WATCHLIST="${BASH_REMATCH[1]}"
+    SLICE_START="${BASH_REMATCH[2]}"
+    SLICE_END="${BASH_REMATCH[3]}"
+fi
 JOB_ID="${JOB_ID:-local-$(date +%s)}"
 MACHINE_NAME="${MACHINE_NAME:-$(hostname)}"
 OLLAMA_URL="http://localhost:11434"
@@ -59,7 +66,7 @@ docker run --rm \
   -e FINNHUB_API_KEY="${FINNHUB_API_KEY:-}" \
   -e MACHINE_NAME="$MACHINE_NAME" \
   "$IMAGE" \
-  cfd.sweep --watchlist "$WATCHLIST" $SLICE_ARGS
+  cfd.sweep --watchlist "$WATCHLIST" ${SLICE_START:+--slice-start $SLICE_START} ${SLICE_END:+--slice-end $SLICE_END}
 
 EXIT_CODE=$?
 log "Sweep finished: exit=$EXIT_CODE"
