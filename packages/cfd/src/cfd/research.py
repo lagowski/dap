@@ -288,26 +288,28 @@ def _parse_raw_response(text: str) -> tuple:
     decision, score = "PASS", 0.0
     fund = news = sector = tech = risk = 0.5
     rationale = ""
+    def _clamp(v: float) -> float:
+        return max(0.0, min(1.0, v))
+
     try:
         m = re.search(r"\{.*\}", text, re.DOTALL)
         if m:
             d = json.loads(m.group(0))
             decision  = str(d.get("decision", "PASS")).upper()
-            fund      = float(d.get("fundamentals", 0.5))
-            news      = float(d.get("news_sentiment", 0.5))
-            sector    = float(d.get("sector_momentum", 0.5))
-            tech      = float(d.get("technicals", 0.5))
-            risk      = float(d.get("risk", 0.5))
+            fund      = _clamp(float(d.get("fundamentals", 0.5)))
+            news      = _clamp(float(d.get("news_sentiment", 0.5)))
+            sector    = _clamp(float(d.get("sector_momentum", 0.5)))
+            tech      = _clamp(float(d.get("technicals", 0.5)))
+            risk      = _clamp(float(d.get("risk", 0.5)))
             rationale = str(d.get("rationale", ""))
             score     = fund*0.30 + news*0.20 + sector*0.20 + tech*0.20 + risk*0.10
-            # "score" override only if it's sane (0-10 range); ignore negative/garbage values
+            # "score" override only if sane; ignore negative/garbage values
             if "score" in d:
                 raw_score = float(d["score"])
                 if 0.0 <= raw_score <= 10.0:
                     score = raw_score if raw_score <= 1.0 else raw_score / 10.0
     except Exception:
         pass
-    # Clamp to valid range — negative scores from LLM garbage are meaningless
     score = max(0.0, min(1.0, score))
     return decision, round(score, 3), fund, news, sector, tech, risk, rationale
 

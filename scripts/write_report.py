@@ -105,8 +105,8 @@ def insert_research_run(
         "INSERT INTO cfd_research_runs "
         "(symbol, run_date, strategy, score, decision, confidence, "
         "fundamentals, news_sentiment, sector_momentum, technicals, risk, "
-        "rationale, raw_inputs, report_md, dap_run_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        "rationale, raw_inputs, report_md, dap_run_id, llm_provider) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
     )
 
     params = (
@@ -116,16 +116,17 @@ def insert_research_run(
         data.get("score"),
         data.get("decision"),
         confidence,
-        data.get("fundamentals"),    # float 0-1 from ScoreOutput
-        data.get("news_sentiment"),   # float 0-1 from ScoreOutput
-        data.get("sector_momentum"),  # float 0-1 from ScoreOutput
-        data.get("technicals"),       # float 0-1 from ScoreOutput
-        data.get("risk"),             # float 0-1 from ScoreOutput
+        data.get("fundamentals"),
+        data.get("news_sentiment"),
+        data.get("sector_momentum"),
+        data.get("technicals"),
+        data.get("risk"),
         data.get("rationale"),
         __import__("json").dumps({k: v for k, v in data.get("raw_inputs", {}).items()
                                   if k not in ("rationale",)}, default=str),
         report_md,
         run_id,
+        data.get("llm_provider") or None,
     )
 
     with psycopg.connect(database_url) as conn:
