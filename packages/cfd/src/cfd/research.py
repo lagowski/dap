@@ -146,18 +146,47 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
     }
 
 
+
 def _build_prompt(symbol: str, strategy: str, raw_inputs: dict) -> str:
-    """Build scoring prompt — asks Gemma4 for the full 5-dimension schema."""
+    """Build scoring prompt with strategy fit check, 60d price trend, 5-dimension schema."""
     threshold = 0.70 if strategy == "large-cap" else 0.65
+
+    # Strategy fit warning — tells LLM when market_cap mismatches mandate
+    fund = raw_inputs.get("fundamentals") or {}
+    market_cap = fund.get("market_cap") or 0
+    strategy_note = ""
+    if strategy == "small-cap" and market_cap > 50_000_000_000:
+        strategy_note = (
+            "\n⚠️ STRATEGY MISMATCH: " + symbol +
+            f" market_cap=${market_cap / 1e9:.0f}B is LARGE/MEGA-CAP vs small-cap mandate. "
+            "Apply 0.15 valuation penalty to fundamentals score. "
+            "Risk should reflect limited upside vs smaller alternatives.\n"
+        )
+
+    # 60-day price trend summary from technicals
+    tech = raw_inputs.get("technicals") or {}
+    pct60 = tech.get("pct_change_60d")
+    hist = tech.get("price_history_60d") or []
+    price_ctx = ""
+    if hist and pct60 is not None:
+        first_open = hist[0].get("open", "?")
+        last_close = hist[-1].get("close", "?")
+        price_ctx = (
+            f"\nPrice trend (60 trading days): {first_open} -> {last_close}"
+            f" ({pct60:+.1f}%)\n"
+        )
+
     return (
-        f"You are a financial analyst. Score {symbol} ({strategy} strategy) on 5 dimensions.\n\n"
+        f"You are a financial analyst scoring {symbol} for {strategy} CFD strategy."
+        f"{strategy_note}{price_ctx}\n"
         f"Research data:\n{json.dumps(raw_inputs, indent=2, default=str)}\n\n"
-        f"Score each dimension 0.0-1.0. BUY threshold is {threshold} weighted score.\n"
+        f"Composite = fundamentals*0.30 + news_sentiment*0.20 + sector_momentum*0.20"
+        f" + technicals*0.20 + risk*0.10. BUY threshold is {threshold}.\n"
         "Return ONLY valid JSON:\n"
         '{"fundamentals": 0.0, "news_sentiment": 0.0, "sector_momentum": 0.0, '
         '"technicals": 0.0, "risk": 0.0, '
         '"decision": "BUY or PASS or HOLD or REDUCE", '
-        '"rationale": "2-3 sentences", '
+        '"rationale": "2-3 sentences citing specific data", '
         '"key_risks": ["risk1"], "key_catalysts": ["catalyst1"]}'
     )
 

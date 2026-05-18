@@ -1,0 +1,224 @@
+"""claude_second_pass.py — deep-dive analysis on today's BUY decisions via Claude Bridge.
+
+Runs at 06:50 UTC after the Gemma4 sweep (06:00-06:40). For each BUY decision
+from today's sweep, calls Claude Bridge with an enriched prompt that includes:
+  - Gemma4's 5-dimension scores and rationale (as context, not gospel)
+  - Full raw_inputs (fundamentals, technicals with 60d history, news, sector)
+  - Cross-symbol context (all today's BUY candidates ranked together)
+  - Explicit strategy mandate (small-cap vs large-cap fit check)
+
+Claude Bridge runs on dixter-pc only (GPU, local, no API billing beyond subscription).
+Max 5 calls per day to keep within reasonable usage.
+
+Output:
+  - Updates cfd_research_runs.claude_decision / claude_score / claude_rationale
+  - Sends Telegram message with Claude's final verdict on BUY candidates
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sys
+from datetime import date
+
+import httpx
+import psycopg
+from dotenv import load_dotenv
+
+load_dotenv()
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+logger = logging.getLogger(__name__)
+
+DATABASE_URL     = os.getenv("DATABASE_URL", "")
+BRIDGE_URL       = os.getenv("CLAUDE_BRIDGE_URL", "http://10.204.201.9:3580")
+TELEGRAM_TOKEN   = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+MAX_SYMBOLS      = int(os.getenv("CLAUDE_MAX_SYMBOLS", "5"))
+
+
+def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
+    """Return today's BUY decisions ordered by score desc, not yet analysed by Claude."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT id, symbol, strategy, score,
+                      fundamentals, news_sentiment, sector_momentum, technicals, risk,
+                      rationale, raw_inputs
+               FROM cfd_research_runs
+               WHERE run_date = CURRENT_DATE
+                 AND decision = 'BUY'
+                 AND claude_decision IS NULL
+               ORDER BY score DESC
+               LIMIT %s""",
+            (MAX_SYMBOLS,),
+        )
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def build_claude_prompt(run: dict, all_buys: list[dict]) -> str:
+    """Build an enriched prompt that includes Gemma4's analysis as context."""
+    symbol   = run["symbol"]
+    strategy = run["strategy"]
+    score    = run["score"]
+    raw      = run.get("raw_inputs") or {}
+
+    # Strategy fit note
+    fund = raw.get("fundamentals") or {}
+    mktcap = fund.get("market_cap") or 0
+    fit_note = ""
+    if strategy == "small-cap" and mktcap > 50_000_000_000:
+        fit_note = (
+            f"\n⚠️ STRATEGY FIT: {symbol} is ${mktcap/1e9:.0f}B market cap — "
+            f"large/mega-cap scored against small-cap mandate. "
+            f"Is the risk/reward still compelling vs smaller alternatives?\n"
+        )
+
+    # Gemma4 prior
+    gemma_summary = (
+        f"Gemma4 preliminary score: {score:.3f} (BUY)\n"
+        f"  fundamentals={run['fundamentals']:.2f} news={run['news_sentiment']:.2f} "
+        f"sector={run['sector_momentum']:.2f} tech={run['technicals']:.2f} risk={run['risk']:.2f}\n"
+        f"  Gemma4 rationale: {run['rationale']}\n"
+    )
+
+    # Cross-symbol context
+    peers = [f"{r['symbol']}({r['score']:.2f})" for r in all_buys if r['symbol'] != symbol]
+    peer_ctx = f"Other BUY candidates today: {', '.join(peers)}\n" if peers else ""
+
+    prompt = (
+        f"You are a senior financial analyst reviewing a CFD trading signal.\n"
+        f"Strategy: {strategy}\n"
+        f"{fit_note}"
+        f"\n{gemma_summary}"
+        f"{peer_ctx}"
+        f"\nFull research data for {symbol}:\n"
+        f"{json.dumps(raw, indent=2, default=str)}\n\n"
+        f"Task: Independently evaluate whether {symbol} is a genuine BUY signal "
+        f"for the {strategy} strategy. Challenge Gemma4's assessment where warranted.\n\n"
+        f"Return ONLY valid JSON:\n"
+        f'{{"decision": "BUY or HOLD or PASS", '
+        f'"score": 0.0, '
+        f'"confidence": "HIGH or MEDIUM or LOW", '
+        f'"rationale": "3-4 sentences with specific data points and any disagreement with Gemma4", '
+        f'"vs_gemma4": "agrees / upgrades / downgrades", '
+        f'"key_concern": "single most important risk or red flag"}}'
+    )
+    return prompt
+
+
+def call_bridge(prompt: str) -> dict | None:
+    """POST to Claude Bridge and return parsed JSON response."""
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            resp = client.post(
+                f"{BRIDGE_URL}/ask",
+                json={"question": prompt, "provider": "claude"},
+            )
+            resp.raise_for_status()
+            raw_text = resp.json().get("response") or resp.json().get("answer") or ""
+            m = re.search(r"\{.*\}", raw_text, re.DOTALL)
+            if m:
+                return json.loads(m.group(0))
+    except Exception as exc:
+        logger.error("Claude Bridge call failed: %s", exc)
+    return None
+
+
+def save_result(conn: psycopg.Connection, run_id: int, result: dict) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """UPDATE cfd_research_runs
+               SET claude_decision  = %s,
+                   claude_score     = %s,
+                   claude_rationale = %s,
+                   claude_at        = NOW()
+               WHERE id = %s""",
+            (
+                result.get("decision"),
+                result.get("score"),
+                json.dumps({
+                    "rationale":   result.get("rationale"),
+                    "vs_gemma4":   result.get("vs_gemma4"),
+                    "key_concern": result.get("key_concern"),
+                    "confidence":  result.get("confidence"),
+                }),
+                run_id,
+            ),
+        )
+    conn.commit()
+
+
+def send_telegram(text: str) -> None:
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        logger.warning("Telegram not configured")
+        return
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            client.post(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+                json={"chat_id": TELEGRAM_CHAT_ID, "text": text},
+            )
+    except Exception as exc:
+        logger.error("Telegram send failed: %s", exc)
+
+
+def score_emoji(s: float) -> str:
+    return "🟢" if s >= 0.70 else "🟡" if s >= 0.50 else "🔴"
+
+
+def main() -> None:
+    with psycopg.connect(DATABASE_URL) as conn:
+        buys = load_todays_buys(conn)
+
+    if not buys:
+        logger.info("No BUY decisions today or all already analysed by Claude")
+        return
+
+    logger.info("Claude deep-dive on %d BUY signals: %s",
+                len(buys), [r["symbol"] for r in buys])
+
+    results = []
+    for run in buys:
+        symbol = run["symbol"]
+        logger.info("Calling Claude Bridge for %s (Gemma4 score=%.3f)...", symbol, run["score"])
+        prompt = build_claude_prompt(run, buys)
+        result = call_bridge(prompt)
+        if not result:
+            logger.warning("No result for %s — skipping", symbol)
+            continue
+
+        with psycopg.connect(DATABASE_URL) as conn:
+            save_result(conn, run["id"], result)
+
+        results.append((run, result))
+        logger.info("%s → Claude: %s %.3f (%s vs Gemma4)",
+                    symbol, result.get("decision"), result.get("score", 0),
+                    result.get("vs_gemma4", "?"))
+
+    if not results:
+        return
+
+    # Telegram message
+    lines = [f"🤖 Claude deep-dive — {date.today()} BUY signals\n"]
+    for run, r in sorted(results, key=lambda x: x[1].get("score", 0), reverse=True):
+        sym    = run["symbol"]
+        g_sc   = run["score"]
+        c_sc   = r.get("score", 0.0)
+        c_dec  = r.get("decision", "?")
+        vs     = r.get("vs_gemma4", "?")
+        conf   = r.get("confidence", "?")
+        concern = r.get("key_concern", "")
+        emoji  = score_emoji(c_sc)
+        arrow  = {"agrees": "→", "upgrades": "↑", "downgrades": "↓"}.get(vs, "→")
+        lines.append(
+            f"{emoji} {sym}  Gemma4:{g_sc:.2f} {arrow} Claude:{c_sc:.2f} {c_dec} ({conf})\n"
+            f"   ⚠️ {concern}"
+        )
+
+    send_telegram("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()
