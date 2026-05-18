@@ -116,13 +116,14 @@ def insert_research_run(
         data.get("score"),
         data.get("decision"),
         confidence,
-        json.dumps(data.get("fundamentals")),
-        json.dumps(data.get("news")),
-        json.dumps(data.get("sector")),
-        json.dumps(data.get("technicals")),
-        json.dumps(data.get("risk")),
+        data.get("fundamentals"),    # float 0-1 from ScoreOutput
+        data.get("news_sentiment"),   # float 0-1 from ScoreOutput
+        data.get("sector_momentum"),  # float 0-1 from ScoreOutput
+        data.get("technicals"),       # float 0-1 from ScoreOutput
+        data.get("risk"),             # float 0-1 from ScoreOutput
         data.get("rationale"),
-        json.dumps(data),
+        __import__("json").dumps({k: v for k, v in data.get("raw_inputs", {}).items()
+                                  if k not in ("rationale",)}, default=str),
         report_md,
         run_id,
     )
