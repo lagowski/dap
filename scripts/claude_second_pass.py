@@ -39,8 +39,20 @@ MAX_SYMBOLS      = int(os.getenv("CLAUDE_MAX_SYMBOLS", "5"))
 
 
 def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
-    """Return today's BUY decisions ordered by score desc, not yet analysed by Claude."""
+    """Return BUY decisions from the MOST RECENT sweep only, not yet analysed by Claude.
+
+    Uses the latest batch window (created_at > most_recent_run - 90 min) so stale
+    BUY rows from earlier sweeps today don't bleed into the analysis.
+    """
     with conn.cursor() as cur:
+        # Find when the most recent sweep finished
+        cur.execute(
+            "SELECT MAX(created_at) FROM cfd_research_runs WHERE run_date = CURRENT_DATE"
+        )
+        latest = cur.fetchone()[0]
+        if not latest:
+            return []
+
         cur.execute(
             """SELECT id, symbol, strategy, score,
                       fundamentals, news_sentiment, sector_momentum, technicals, risk,
@@ -49,9 +61,10 @@ def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
                WHERE run_date = CURRENT_DATE
                  AND decision = 'BUY'
                  AND claude_decision IS NULL
+                 AND created_at >= %s - INTERVAL '90 minutes'
                ORDER BY score DESC
                LIMIT %s""",
-            (MAX_SYMBOLS,),
+            (latest, MAX_SYMBOLS),
         )
         cols = [d[0] for d in cur.description]
         return [dict(zip(cols, r)) for r in cur.fetchall()]

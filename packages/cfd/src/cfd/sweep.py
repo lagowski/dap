@@ -132,7 +132,9 @@ async def run_sweep(
     except Exception as exc:
         logger.error("Batch write failed: %s", exc)
 
-    # Telegram summary
+    # Telegram: only log internally — Claude second-pass sends the only
+    # user-facing message (after confirming signals). Raw Gemma4 results
+    # are noisy and often contain unconfirmed BUYs that Claude rejects.
     summary = format_sweep_summary(
         ranked,
         watchlist=watchlist,
@@ -140,10 +142,7 @@ async def run_sweep(
         failed_count=len(failures),
         runtime_seconds=elapsed,
     )
-    try:
-        await send_fn(summary)
-    except Exception as exc:
-        logger.error("Telegram send failed: %s", exc)
+    logger.info("Sweep summary (not sent to Telegram — awaiting Claude confirmation):\n%s", summary)
 
     logger.info("Sweep complete: %d symbols ranked", len(ranked))
 
