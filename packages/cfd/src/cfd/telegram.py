@@ -35,7 +35,7 @@ def format_sweep_summary(
     lines: list[str] = [
         f"\U0001f3c1 Sweep: {watchlist} \u2014 {total_symbols} symbols"
         f" ({failed_count} failed)",
-        "\u2500" * 30,
+        # separator removed
     ]
 
     for i, result in enumerate(ranked[:10], 1):
@@ -97,7 +97,7 @@ def format_human_gate_message(
         ("Risk (inv)", score_data.get("risk", {}).get("score", 0.0)),
     ]
 
-    sep = "\u2501" * 28
+    sep = ""  # separator removed
 
     lines: list[str] = [
         f"\U0001f50d {symbol} \u2014 {emoji} {decision} ({overall:.2f}) {confidence}",
@@ -140,3 +140,4 @@ async def notify_human_gate(run_id: str, symbol: str, score_data: dict) -> None:
         resp = await client.post(url, json={"chat_id": chat_id, "text": text}, timeout=30.0)
         resp.raise_for_status()
         logger.info("Human gate message sent for %s (run_id=%s)", symbol, run_id)
+
