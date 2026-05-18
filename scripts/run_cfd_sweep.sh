@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# run_cfd_sweep.sh — CFD sweep script for Contabo machines
+# Mirrors the pattern of run_local_training.sh for Orchestrator dispatch.
+# Runs qwen2.5:7b locally (no WireGuard to dixter-pc needed).
+#
+# Usage: ./run_cfd_sweep.sh [watchlist_name] [symbol_slice_start] [symbol_slice_end]
+# Examples:
+#   ./run_cfd_sweep.sh daily          # full daily watchlist
+#   ./run_cfd_sweep.sh daily 0 10     # symbols 0-10 (for parallel slicing)
+#
+# Environment (set by Orchestrator via SSH):
+#   JOB_ID       — tracking ID (from training_jobs.id)
+#   MACHINE_NAME — this machine's name (e.g. contabo-02)
+#   DATABASE_URL — PostgreSQL connection string
+set -euo pipefail
+
+WATCHLIST="${1:-daily}"
+SLICE_START="${2:-}"
+SLICE_END="${3:-}"
+JOB_ID="${JOB_ID:-local-$(date +%s)}"
+MACHINE_NAME="${MACHINE_NAME:-$(hostname)}"
+OLLAMA_URL="http://localhost:11434"
+OLLAMA_MODEL="qwen2.5:7b"
+IMAGE="ghcr.io/dixter999/cfd-research:latest"
+
+log() { echo "[$(date -u +%H:%M:%S)] [$MACHINE_NAME] $*"; }
+
+log "CFD sweep starting: watchlist=$WATCHLIST job=$JOB_ID"
+
+# Pull latest image (fast if already cached)
+log "Pulling latest cfd-research image..."
+docker pull "$IMAGE" 2>/dev/null || log "Pull failed — using cached image"
+
+# Warm up qwen2.5:7b (avoids 46s cold start on first real call)
+log "Warming up qwen2.5:7b..."
+curl -s "$OLLAMA_URL/api/generate" \
+  -d "{\"model\":\"$OLLAMA_MODEL\",\"prompt\":\"hi\",\"stream\":false}" \
+  > /dev/null 2>&1 && log "qwen warm" || log "Warm-up failed — continuing anyway"
+
+# Build slice args if this machine is handling a subset
+SLICE_ARGS=""
+if [ -n "$SLICE_START" ] && [ -n "$SLICE_END" ]; then
+  SLICE_ARGS="--slice-start $SLICE_START --slice-end $SLICE_END"
+  log "Symbol slice: $SLICE_START to $SLICE_END"
+fi
+
+# Run the sweep inside a Docker container
+# Label matches KNOWN_PREFIXES in ssh_controller.py so Orchestrator detects it
+log "Launching sweep container..."
+docker run --rm \
+  --name "cfd-sweep-${JOB_ID}" \
+  --label "cfd_job_id=${JOB_ID}" \
+  --network host \
+  -e DATABASE_URL="${DATABASE_URL:-}" \
+  -e OLLAMA_URL="$OLLAMA_URL" \
+  -e OLLAMA_MODEL="$OLLAMA_MODEL" \
+  -e TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}" \
+  -e TELEGRAM_CHAT_ID="${TELEGRAM_CHAT_ID:-}" \
+  -e FINNHUB_API_KEY="${FINNHUB_API_KEY:-}" \
+  -e MACHINE_NAME="$MACHINE_NAME" \
+  "$IMAGE" \
+  cfd.sweep --watchlist "$WATCHLIST" $SLICE_ARGS
+
+EXIT_CODE=$?
+log "Sweep finished: exit=$EXIT_CODE"
+exit $EXIT_CODE
