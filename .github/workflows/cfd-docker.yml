@@ -9,6 +9,8 @@ on:
       - 'scripts/**'
       - 'pyproject.toml'
       - 'docker/cfd-research.Dockerfile'
+      - '.github/workflows/cfd-docker.yml'
+  workflow_dispatch:
 
 jobs:
   build:
