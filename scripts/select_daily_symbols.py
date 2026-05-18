@@ -35,7 +35,12 @@ TARGET_WATCHLIST = os.getenv("TARGET_WATCHLIST", "daily")
 STRATEGY = os.getenv("WATCHLIST_STRATEGY", "small-cap")
 FINNHUB_KEY = os.getenv("FINNHUB_API_KEY", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
-TARGET_REGION = os.getenv("SYMBOL_REGION", "US")   # filter universe to this region
+# Comma-separated: "US,UK,DE" or "ALL" to skip filter. Default includes EU majors.
+_REGION_ENV = os.getenv("SYMBOL_REGION", "US,UK,DE,FR,AU,NL")
+TARGET_REGIONS: list[str] | None = (
+    None if _REGION_ENV.upper() == "ALL"
+    else [r.strip() for r in _REGION_ENV.split(",") if r.strip()]
+)
 
 MIN_SYMBOLS = int(os.getenv("MIN_DAILY_SYMBOLS", "20"))
 MAX_SYMBOLS = int(os.getenv("MAX_DAILY_SYMBOLS", "40"))
@@ -76,15 +81,23 @@ def load_universe(conn: psycopg.Connection) -> set[str]:
     Symbols with NULL market_cap are excluded so mega-caps without data
     don't slip through. Set both env vars to 0 to disable the filter.
     """
+    if TARGET_REGIONS:
+        placeholders = ",".join(["%s"] * len(TARGET_REGIONS))
+        region_clause = f"AND region IN ({placeholders})"
+        region_params: list[object] = TARGET_REGIONS
+    else:
+        region_clause = ""
+        region_params = []
+
     if SYMBOL_MIN_MARKET_CAP > 0 and SYMBOL_MAX_MARKET_CAP > 0:
         with conn.cursor() as cur:
             cur.execute(
-                """SELECT symbol FROM cfd_universe
+                f"""SELECT symbol FROM cfd_universe
                    WHERE active = TRUE
-                     AND region = %s
+                     {region_clause}
                      AND market_cap IS NOT NULL
                      AND market_cap BETWEEN %s AND %s""",
-                (TARGET_REGION, SYMBOL_MIN_MARKET_CAP, SYMBOL_MAX_MARKET_CAP),
+                (*region_params, SYMBOL_MIN_MARKET_CAP, SYMBOL_MAX_MARKET_CAP),
             )
             rows = cur.fetchall()
         logger.info(
@@ -96,8 +109,8 @@ def load_universe(conn: psycopg.Connection) -> set[str]:
     else:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT symbol FROM cfd_universe WHERE active = TRUE AND region = %s",
-                (TARGET_REGION,),
+                f"SELECT symbol FROM cfd_universe WHERE active = TRUE {region_clause}",
+                tuple(region_params),
             )
             rows = cur.fetchall()
     return {r[0] for r in rows}
@@ -246,7 +259,16 @@ def theme_candidates(conn: psycopg.Connection) -> list[str]:
         if not sectors:
             continue
         theme_labels = _THEME_LABELS.get(theme, sectors)
+        if TARGET_REGIONS:
+            theme_region_placeholders = ",".join(["%s"] * len(TARGET_REGIONS))
+            theme_region_clause = f"AND region IN ({theme_region_placeholders})"
+            theme_region_params: list[object] = list(TARGET_REGIONS)
+        else:
+            theme_region_clause = ""
+            theme_region_params = []
+
         params: list[object] = [
+            *theme_region_params,
             theme_labels,
             2.0,               # min price
             500.0,             # max price (CFD-friendly range)
@@ -254,9 +276,10 @@ def theme_candidates(conn: psycopg.Connection) -> list[str]:
             SYMBOL_MAX_MARKET_CAP,
             MAX_PER_THEME * 3,
         ]
-        sql = """
+        sql = f"""
             SELECT symbol FROM cfd_universe
-            WHERE active = TRUE AND region = 'US'
+            WHERE active = TRUE
+              {theme_region_clause}
               AND labels && %s::text[]
               AND (price_usd IS NULL OR price_usd BETWEEN %s AND %s)
               AND market_cap BETWEEN %s AND %s
@@ -276,6 +299,30 @@ def theme_candidates(conn: psycopg.Connection) -> list[str]:
     return candidates
 
 
+def _unlabeled_candidates(
+    conn: psycopg.Connection,
+    recently_scored_set: set[str],
+    universe: set[str],
+    limit: int = 5,
+) -> list[str]:
+    """Return symbols with empty labels array not scored recently — rotated coverage."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT symbol FROM cfd_universe
+               WHERE active = TRUE
+                 AND (labels = '{}' OR labels IS NULL)
+                 AND market_cap BETWEEN %s AND %s
+               ORDER BY enriched_at ASC NULLS FIRST
+               LIMIT %s""",
+            (SYMBOL_MIN_MARKET_CAP, SYMBOL_MAX_MARKET_CAP, limit * 3),
+        )
+        pool = [r[0] for r in cur.fetchall()]
+    # Filter universe membership and not recently scored
+    result = [s for s in pool if s in universe and s not in recently_scored_set]
+    logger.info("Unlabeled fallback: %d candidates → %s", len(result[:limit]), result[:limit])
+    return result[:limit]
+
+
 def select_symbols(dry_run: bool = False) -> list[str]:
     with psycopg.connect(DATABASE_URL) as conn:
         universe = load_universe(conn)
@@ -284,6 +331,10 @@ def select_symbols(dry_run: bool = False) -> list[str]:
 
         # Theme-driven candidates (from discover_candidates.py)
         theme_syms = theme_candidates(conn)
+
+        # Symbols with no labels still deserve coverage — pick up to 5 from the
+        # unlabeled pool, rotated by least-recently-scored so we cycle through them.
+        unlabeled_fill = _unlabeled_candidates(conn, scored, universe, limit=5)
 
         # Gather mention scores from all sources
         scores: Counter = Counter()
@@ -322,11 +373,11 @@ def select_symbols(dry_run: bool = False) -> list[str]:
     # 3. Stale fill-in (not scored recently, shuffled for rotation)
     stale_fill = [s for s in stale_symbols(universe, scored) if s not in set(news_driven + anchors)]
 
-    # Combine: anchors + theme-driven + news-driven + stale fill-in
+    # Combine: anchors + theme-driven + news-driven + unlabeled + stale fill-in
     selected: list[str] = []
     seen: set[str] = set()
 
-    for sym in anchors + theme_syms + news_driven + stale_fill:
+    for sym in anchors + theme_syms + news_driven + unlabeled_fill + stale_fill:
         if sym not in seen:
             selected.append(sym)
             seen.add(sym)
@@ -347,12 +398,13 @@ def select_symbols(dry_run: bool = False) -> list[str]:
                 break
 
     logger.info(
-        "Selected %d symbols | themes: %d | from-news: %d | anchors: %d | stale-fill: %d",
+        "Selected %d symbols | themes: %d | from-news: %d | anchors: %d | unlabeled: %d | stale-fill: %d",
         len(selected),
         len([s for s in selected if s in set(theme_syms)]),
         len([s for s in selected if s in set(news_driven) and s not in set(theme_syms)]),
         len([s for s in selected if s in set(anchors)]),
-        len([s for s in selected if s not in set(news_driven) and s not in set(anchors) and s not in set(theme_syms)]),
+        len([s for s in selected if s in set(unlabeled_fill)]),
+        len([s for s in selected if s not in set(news_driven) and s not in set(anchors) and s not in set(theme_syms) and s not in set(unlabeled_fill)]),
     )
 
     if dry_run:
@@ -375,7 +427,11 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true", help="Print selection without updating DB")
     parser.add_argument("--min", type=int, help="Override MIN_DAILY_SYMBOLS")
     parser.add_argument("--max", type=int, help="Override MAX_DAILY_SYMBOLS")
-    parser.add_argument("--region", type=str, help="Override SYMBOL_REGION (US/UK/DE etc)")
+    parser.add_argument(
+        "--region",
+        type=str,
+        help="Override SYMBOL_REGION: comma-separated codes (e.g. US,UK,DE) or ALL to skip filter",
+    )
     args = parser.parse_args()
 
     if args.min:
@@ -383,7 +439,11 @@ if __name__ == "__main__":
     if args.max:
         MAX_SYMBOLS = args.max
     if args.region:
-        TARGET_REGION = args.region
+        _override = args.region
+        TARGET_REGIONS = (  # type: ignore[assignment]
+            None if _override.upper() == "ALL"
+            else [r.strip() for r in _override.split(",") if r.strip()]
+        )
 
     try:
         symbols = select_symbols(dry_run=args.dry_run)

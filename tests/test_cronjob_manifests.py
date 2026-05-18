@@ -87,8 +87,8 @@ def test_restart_policy_on_failure(filename, cronjob_manifests):
 
 
 EXPECTED_LIMITS = {
-    # Phase 2: daily-watchlist is a 1-row DB insert, not a compute job
-    "cfd-daily-watchlist.yaml":    {"memory": "256Mi", "cpu": "100m"},
+    # daily-watchlist runs a full sweep now (EU/UK symbols), so it needs more RAM
+    "cfd-daily-watchlist.yaml":    {"memory": "1Gi",   "cpu": "500m"},
     "cfd-weekly-sweep.yaml":       {"memory": "1Gi",   "cpu": "500m"},
     "cfd-earnings-sweep.yaml":     {"memory": "1Gi",   "cpu": "500m"},
     "cfd-discover-candidates.yaml":{"memory": "1Gi",   "cpu": "500m"},
@@ -143,7 +143,7 @@ def test_no_inline_env_vars(filename, cronjob_manifests):
 
 EXPECTED_ARGS = {
     "cfd-weekly-sweep.yaml": ["cfd.sweep", "--watchlist", "all-cfd"],
-    "cfd-daily-watchlist.yaml": ["python", "scripts/cfd_sweep_phase2_insert.py", "daily"],
+    "cfd-daily-watchlist.yaml": ["cfd.sweep", "--watchlist", "daily"],
     "cfd-earnings-sweep.yaml": ["cfd.sweep", "--watchlist", "earnings-week"],
 }
 
