@@ -2,11 +2,29 @@
 
 from __future__ import annotations
 
+import importlib
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 import yaml
+
+# Pre-import scripts submodules so patch("scripts.X.fn") resolves correctly.
+# This runs before any test collection so mock.patch can find the attributes.
+_scripts_pkg = importlib.import_module("scripts")
+for _sub in ("fetch_fundamentals", "fetch_news", "fetch_sector", "fetch_technicals",
+             "fetch_news_sentiment", "fill_outcomes"):
+    _full = f"scripts.{_sub}"
+    if _full not in sys.modules:
+        try:
+            _mod = importlib.import_module(f".{_sub}", package="scripts")
+            sys.modules[_full] = _mod
+            setattr(_scripts_pkg, _sub, _mod)
+        except ImportError:
+            pass
+    elif not hasattr(_scripts_pkg, _sub):
+        setattr(_scripts_pkg, _sub, sys.modules[_full])
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

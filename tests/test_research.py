@@ -16,13 +16,21 @@ import pytest
 # Mock data
 # ---------------------------------------------------------------------------
 
-_FUNDAMENTALS = {"symbol": "SOFI", "price": 10.5, "pe_ratio": 25.3, "sector": "Financial Services"}
+_FUNDAMENTALS = {"symbol": "SOFI", "price": 10.5, "pe_ratio": 25.3, "sector": "Financial Services", "eps": 1.5}
 _TECHNICALS = {"symbol": "SOFI", "rsi_14": 58.2, "macd_signal": "bullish"}
 _NEWS = [{"headline": "SOFI beats earnings", "sentiment": 0.8}]
 _SENTIMENT = {"symbol": "SOFI", "score": 0.65, "window_days": 30}
 _SECTOR = {"symbol": "SOFI", "sector_etf": "XLF", "etf_return_30d": 0.02, "relative_strength": 0.05}
 
-_LLM_BUY_RESPONSE = json.dumps({"decision": "BUY", "score": 0.78, "rationale": "Strong fundamentals"})
+_LLM_BUY_RESPONSE = json.dumps({
+    "decision": "BUY",
+    "fundamentals": 0.78,
+    "news_sentiment": 0.78,
+    "sector_momentum": 0.78,
+    "technicals": 0.78,
+    "risk": 0.78,
+    "rationale": "Strong fundamentals",
+})
 
 
 # ---------------------------------------------------------------------------
@@ -66,12 +74,12 @@ def mock_ollama_ok():
 
 @pytest.fixture()
 def mock_claude_p_ok():
-    """Patch httpx to return a successful claude-p response."""
+    """Patch httpx to return a successful claude-p bridge response."""
     async def _mock_post(self, url, **kwargs):
-        if "/v1/chat/completions" in url:
+        if "/v1/messages" in url:
             return httpx.Response(
                 200,
-                json={"choices": [{"message": {"content": _LLM_BUY_RESPONSE}}]},
+                json={"content": [{"text": _LLM_BUY_RESPONSE}]},
                 request=httpx.Request("POST", url),
             )
         raise RuntimeError(f"Unexpected URL: {url}")

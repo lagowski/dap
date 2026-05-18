@@ -110,6 +110,8 @@ def format_human_gate_message(
     ]
 
 
+    sep = "\u2500" * 32
+
     lines: list[str] = [
         f"\U0001f50d {symbol} \u2014 {emoji} {decision} ({overall:.2f}) {confidence}",
         sep,

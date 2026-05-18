@@ -30,11 +30,11 @@ class ScoreOutput(BaseModel):
 
     model_config = {"extra": "ignore"}
 
-    fundamentals: float = Field(default=0.5, ge=0.0, le=10.0)
-    news_sentiment: float = Field(default=0.5, ge=0.0, le=10.0)
-    sector_momentum: float = Field(default=0.5, ge=0.0, le=10.0)
-    technicals: float = Field(default=0.5, ge=0.0, le=10.0)
-    risk: float = Field(default=0.5, ge=0.0, le=10.0)
+    fundamentals: float = Field(default=0.5, ge=0.0, le=1.0)
+    news_sentiment: float = Field(default=0.5, ge=0.0, le=1.0)
+    sector_momentum: float = Field(default=0.5, ge=0.0, le=1.0)
+    technicals: float = Field(default=0.5, ge=0.0, le=1.0)
+    risk: float = Field(default=0.5, ge=0.0, le=1.0)
     decision: str = "PASS"
     rationale: str = ""
     key_risks: list[str] = Field(default_factory=list)

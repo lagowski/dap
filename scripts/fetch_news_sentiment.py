@@ -24,6 +24,7 @@ import logging
 import os
 from typing import Any
 
+import httpx
 import psycopg
 from dotenv import load_dotenv
 
@@ -111,8 +112,16 @@ def _market_event_sentiment(
     return None, 0
 
 
+def parse_args(argv: list[str] | None = None) -> str:
+    """Parse CLI args and return the symbol string."""
+    parser = argparse.ArgumentParser(description="Fetch rolling sentiment from news-sentiment API")
+    parser.add_argument("symbol", help="Stock ticker (e.g. SOFI)")
+    return parser.parse_args(argv).symbol
+
+
 def fetch_news_sentiment(
     symbol: str,
+    base_url: str | None = None,
     database_url: str | None = None,
     window_days: int = WINDOW_DAYS,
 ) -> dict[str, Any]:
@@ -120,7 +129,16 @@ def fetch_news_sentiment(
 
     Normalisation: raw scores are -1.0 to +1.0 (reddit/news) or 0-1 (market_events).
     Reddit/news mapped via (raw + 1) / 2. Market events used as-is.
+
+    When *base_url* or the NEWS_SENTIMENT_URL env var is set the function calls
+    the news-sentiment HTTP API instead of querying the database directly.
     """
+    api_url = base_url or os.getenv("NEWS_SENTIMENT_URL", "")
+    if api_url:
+        resp = httpx.get(f"{api_url}/api/sentiment/{symbol}", timeout=30.0)
+        resp.raise_for_status()
+        return resp.json()
+
     dsn = database_url or os.getenv("DATABASE_URL", "")
     if not dsn:
         logger.warning("DATABASE_URL not set — skipping news sentiment for %s", symbol)

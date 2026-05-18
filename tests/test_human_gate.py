@@ -28,8 +28,24 @@ _SCORE_DATA = {
 
 _RUN_ID = "a3f9b2c4-dead-beef-cafe-123456789abc"
 
-_LLM_BUY_RESPONSE = json.dumps({"decision": "BUY", "score": 0.78, "rationale": "Strong fundamentals"})
-_LLM_PASS_RESPONSE = json.dumps({"decision": "PASS", "score": 0.32, "rationale": "Weak outlook"})
+_LLM_BUY_RESPONSE = json.dumps({
+    "decision": "BUY",
+    "fundamentals": 0.78,
+    "news_sentiment": 0.78,
+    "sector_momentum": 0.78,
+    "technicals": 0.78,
+    "risk": 0.78,
+    "rationale": "Strong fundamentals",
+})
+_LLM_PASS_RESPONSE = json.dumps({
+    "decision": "PASS",
+    "fundamentals": 0.32,
+    "news_sentiment": 0.32,
+    "sector_momentum": 0.32,
+    "technicals": 0.32,
+    "risk": 0.32,
+    "rationale": "Weak outlook",
+})
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +215,7 @@ async def test_unknown_run_id_returns_not_found_error():
 # ---------------------------------------------------------------------------
 
 
-_FUNDAMENTALS = {"symbol": "SOFI", "price": 10.5, "pe_ratio": 25.3, "sector": "Financial Services"}
+_FUNDAMENTALS = {"symbol": "SOFI", "price": 10.5, "pe_ratio": 25.3, "sector": "Financial Services", "eps": 1.5}
 _TECHNICALS = {"symbol": "SOFI", "rsi_14": 58.2, "macd_signal": "bullish"}
 _NEWS = [{"headline": "SOFI beats earnings", "sentiment": 0.8}]
 _SENTIMENT = {"symbol": "SOFI", "score": 0.65, "window_days": 30}
