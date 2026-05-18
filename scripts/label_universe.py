@@ -233,6 +233,24 @@ SECTOR_FALLBACK: dict[str, str] = {
     "Communication Services": "media",
 }
 
+# Post-labelling fallback: symbols that still have labels='{}' after the main
+# pass get a coarse label derived from their sector column so no symbol stays
+# completely unlabelled.  Mirrors SECTOR_FALLBACK but uses the canonical names
+# from cfd_universe.sector as populated by fetch_sector / yfinance.
+SECTOR_FALLBACK_LABEL: dict[str, str] = {
+    "Technology":             "tech",
+    "Healthcare":             "healthcare",
+    "Consumer Cyclical":      "consumer",
+    "Consumer Defensive":     "consumer",
+    "Financial Services":     "financials",
+    "Industrials":            "industrials",
+    "Basic Materials":        "metals",
+    "Energy":                 "energy",
+    "Real Estate":            "real_estate",
+    "Communication Services": "tech",
+    "Utilities":              "utilities",
+}
+
 
 # ---------------------------------------------------------------------------
 # Label derivation
@@ -465,6 +483,50 @@ async def run(
         "Top labels: %s",
         label_counts.most_common(15),
     )
+
+    # -----------------------------------------------------------------------
+    # Post-pass: assign sector-derived fallback label to any symbol that still
+    # has labels = '{}'.  Runs even in dry-run mode for visibility.
+    # -----------------------------------------------------------------------
+    if not dry_run:
+        _apply_sector_fallback_labels(DATABASE_URL)
+
+
+def _apply_sector_fallback_labels(database_url: str) -> None:
+    """UPDATE cfd_universe: symbols still unlabelled get a coarse sector label.
+
+    Any symbol whose sector is not in SECTOR_FALLBACK_LABEL gets 'other' so
+    no symbol stays completely unlabelled after the labelling pipeline runs.
+    """
+    with psycopg.connect(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT symbol, sector FROM cfd_universe
+                   WHERE (labels IS NULL OR labels = '{}')
+                     AND sector IS NOT NULL"""
+            )
+            rows = cur.fetchall()
+
+        if not rows:
+            logger.info("Sector fallback: no unlabelled symbols with sector data found")
+            return
+
+        logger.info("Sector fallback: %d symbols still unlabelled — applying sector labels", len(rows))
+
+        with conn.cursor() as cur:
+            for symbol, sector in rows:
+                fallback = SECTOR_FALLBACK_LABEL.get(sector, "other")
+                cur.execute(
+                    """UPDATE cfd_universe
+                       SET labels = ARRAY[%s]
+                       WHERE symbol = %s
+                         AND (labels IS NULL OR labels = '{}')
+                         AND sector IS NOT NULL""",
+                    (fallback, symbol),
+                )
+        conn.commit()
+
+    logger.info("Sector fallback: applied labels to %d symbols", len(rows))
 
 
 if __name__ == "__main__":
