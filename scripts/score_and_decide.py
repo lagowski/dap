@@ -158,36 +158,9 @@ async def score_and_decide(
     deepseek_key = os.getenv("DEEPSEEK_API_KEY", "")
 
     async with httpx.AsyncClient() as client:
-        if strategy == "large-cap":
-            # --- primary: claude-p bridge ---
-            try:
-                response_text = await _call_claude_bridge(client, prompt)
-                llm_provider = "claude-p"
-            except (httpx.ConnectError, httpx.TimeoutException) as exc:
-                logger.warning(
-                    "claude-p bridge error (%s), falling back to DeepSeek", exc
-                )
-                # --- fallback: DeepSeek ---
-                try:
-                    resp = await client.post(
-                        f"{deepseek_url}/chat/completions",
-                        headers={"Authorization": f"Bearer {deepseek_key}"},
-                        json={
-                            "model": "deepseek-chat",
-                            "messages": [{"role": "user", "content": prompt}],
-                        },
-                        timeout=60.0,
-                    )
-                    resp.raise_for_status()
-                    response_text = resp.json()["choices"][0]["message"]["content"]
-                    llm_provider = "deepseek"
-                except Exception as ds_exc:
-                    raise RuntimeError(
-                        f"Both claude-p bridge and DeepSeek failed. "
-                        f"Bridge: {exc}; DeepSeek: {ds_exc}"
-                    ) from ds_exc
-        else:
-            # --- primary: Gemma4 via Ollama ---
+        # --- primary: Gemma4 via Ollama (all strategies) ---
+        # Claude Bridge is a separate local process on dixter-pc — not called from k8s.
+        if True:
             try:
                 response_text = await asyncio.wait_for(
                     _call_gemma4(client, prompt),
