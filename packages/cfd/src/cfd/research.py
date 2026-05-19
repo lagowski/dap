@@ -60,8 +60,9 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
     if not raw_inputs:
         raise RuntimeError(f"All fetches failed for {symbol}")
 
-    # 2. Build prompt asking for FULL scoring schema
-    prompt = _build_prompt(symbol, strategy, raw_inputs)
+    # 2. Build prompt — TOON encoding (~65% fewer tokens than JSON indent=2)
+    use_toon = os.getenv("PROMPT_FORMAT", "toon").lower() == "toon"
+    prompt = _build_prompt_toon(symbol, strategy, raw_inputs) if use_toon else _build_prompt(symbol, strategy, raw_inputs)
     score_result = await score_and_decide(prompt, strategy=strategy)
 
     # 3. Extract scores — use validated ScoreOutput when available
@@ -203,6 +204,68 @@ def _fundamentals_cap(fund_score: float, fund_data: dict) -> float:
         cap = min(cap, 0.40)
 
     return round(min(fund_score, cap), 4)
+
+
+def _build_prompt_toon(symbol: str, strategy: str, raw_inputs: dict) -> str:
+    """TOON-encoded variant of _build_prompt — same semantics, fewer tokens.
+
+    Replaces json.dumps(raw_inputs, indent=2) with TOON encoding:
+    YAML-style scalars + CSV-style tables for uniform arrays.
+    Typically 40-60% fewer tokens than the JSON variant.
+    """
+    from cfd.prompt_toon import encode_raw_inputs  # local import avoids circular
+
+    threshold = 0.70 if strategy == "large-cap" else 0.65
+    fund = raw_inputs.get("fundamentals") or {}
+    market_cap = fund.get("market_cap") or 0
+
+    strategy_note = ""
+    if strategy == "small-cap" and market_cap > 50_000_000_000:
+        strategy_note = (
+            f"\n⚠️ STRATEGY MISMATCH: {symbol} market_cap=${market_cap/1e9:.0f}B"
+            " is LARGE/MEGA-CAP. Apply 0.15 valuation penalty to fundamentals. "
+            "Risk should reflect limited upside vs smaller alternatives.\n"
+        )
+
+    eps           = fund.get("eps")
+    rev_growth    = fund.get("revenue_growth_yoy")
+    profit_margin = fund.get("profit_margin")
+    fcf           = fund.get("free_cash_flow")
+    debt_equity   = fund.get("debt_equity")
+
+    rubric_lines = []
+    if eps is not None and eps < 0:
+        rubric_lines.append(f"• EPS negative ({eps:.2f}) → fundamentals ≤ 0.35")
+    if profit_margin is not None and profit_margin < 0:
+        rubric_lines.append(f"• Profit margin negative ({profit_margin:.1%}) → fundamentals ≤ 0.40")
+    if rev_growth is not None and rev_growth < -0.10:
+        cap = 0.35 if rev_growth < -0.20 else 0.50
+        rubric_lines.append(f"• Revenue declined {rev_growth:.1%} → fundamentals ≤ {cap}")
+    if fcf is not None and fcf < 0 and (eps is None or eps < 0):
+        rubric_lines.append("• Negative FCF + no positive EPS → fundamentals ≤ 0.30")
+    if eps is None:
+        rubric_lines.append("• EPS unavailable → fundamentals ≤ 0.55")
+    if debt_equity is not None and debt_equity > 200 and (eps is None or eps <= 0):
+        rubric_lines.append(f"• D/E={debt_equity:.0f}% no earnings → fundamentals ≤ 0.40")
+
+    fundamentals_rules = ""
+    if rubric_lines:
+        fundamentals_rules = "\n⚠️ CAPS (mandatory):\n" + "\n".join(rubric_lines) + "\n"
+
+    toon_data = encode_raw_inputs(raw_inputs)
+
+    return (
+        f"Score {symbol} ({strategy}) for CFD. "
+        f"Weights: fund×0.30 news×0.20 sector×0.20 tech×0.20 risk×0.10. "
+        f"BUY≥{threshold}."
+        f"{strategy_note}{fundamentals_rules}\n"
+        f"Data:\n{toon_data}\n"
+        "Return ONLY JSON:\n"
+        '{"fundamentals":0.0,"news_sentiment":0.0,"sector_momentum":0.0,'
+        '"technicals":0.0,"risk":0.0,'
+        '"decision":"BUY or PASS or HOLD","rationale":"2-3 sentences",'
+        '"key_risks":["r1"],"key_catalysts":["c1"]}'
+    )
 
 
 def _build_prompt(symbol: str, strategy: str, raw_inputs: dict) -> str:
