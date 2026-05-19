@@ -14,6 +14,9 @@
 #   DATABASE_URL — PostgreSQL connection string
 set -euo pipefail
 
+# Self-update: always run the latest version from the repo
+git -C "$(dirname "$(realpath "$0")")/.." pull origin main --quiet 2>/dev/null || true
+
 WATCHLIST="${1:-daily}"
 SLICE_START="${2:-}"
 SLICE_END="${3:-}"
