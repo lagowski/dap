@@ -33,12 +33,15 @@ WATCHLIST     = "all-cfd"
 # dixter-pc SSH config
 DXPC_SSH  = ["ssh", "-p", "2222", "-o", "StrictHostKeyChecking=no", "dixter@192.168.1.100"]
 DXPC_DB   = "postgresql://ai_model:q%23cCjmI5Tu3B@10.0.0.5:30432/ai_model"
+_FINNHUB  = os.getenv("FINNHUB_API_KEY", "d5pkdipr01ql1b7fv1b0d5pkdipr01ql1b7fv1bg")
 DXPC_ENV  = (
     "source ~/trading/.env; "
     "export DATABASE_URL=" + DXPC_DB + "; "
     "export OLLAMA_URL=http://localhost:11434; "
     "export OLLAMA_MODEL=qwen2.5:7b; "
     "export PROMPT_FORMAT=toon; "
+    "export FINNHUB_API_KEY=" + _FINNHUB + "; "
+    "export LLM_TIMEOUT_SECONDS=600; "
 )
 
 
