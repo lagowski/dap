@@ -46,6 +46,20 @@ def workload_type_exists(conn: psycopg.Connection) -> bool:
 CONTABO_MODEL = "qwen2.5:7b"  # Contabos only ever run qwen — never reads OLLAMA_MODEL env var
 
 
+def _short_symbol(watchlist: str) -> str:
+    """Return a ≤10-char symbol for the training_jobs.symbol column (VARCHAR 10).
+
+    metadata['watchlist'] carries the full name (e.g. 'daily_0_30') for the
+    Orchestrator → run_cfd_sweep.sh.  The symbol column just needs a unique,
+    human-readable row identifier — abbreviate the base watchlist name to 'dly'.
+      daily_0_30  → dly_0_30   (8 chars)
+      daily_30_60 → dly_30_60  (9 chars)
+      daily_60_90 → dly_60_90  (9 chars)
+      daily       → daily      (5 chars, unsliced)
+    """
+    return watchlist.replace("daily", "dly", 1)[:10]
+
+
 def insert_cfd_job(
     conn: psycopg.Connection,
     watchlist: str,
@@ -54,12 +68,11 @@ def insert_cfd_job(
 ) -> int:
     """Insert one cfd_sweep job into training_jobs. Returns the new job id.
 
-    The *watchlist* value is stored in the ``symbol`` column and is used by
-    the Orchestrator / run_cfd_sweep.sh to identify which watchlist (or slice)
-    to process.  Examples: ``"daily"``, ``"daily_0_30"``, ``"daily_30_60"``.
+    ``watchlist`` is the full slice name (e.g. 'daily_0_30') stored in metadata
+    so the Orchestrator passes it verbatim to run_cfd_sweep.sh, which parses the
+    _N_M suffix to extract --slice-start/--slice-end.
 
-    The ``metadata`` JSONB column carries the runtime parameters the Orchestrator
-    passes to start_cfd_job() → run_cfd_sweep.sh.
+    ``symbol`` (VARCHAR 10) stores an abbreviated form — see _short_symbol().
     """
     metadata_dict: dict = {
         "launch_script": "~/cfd/scripts/run_cfd_sweep.sh",
@@ -78,7 +91,7 @@ def insert_cfd_job(
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                RETURNING id""",
             (
-                watchlist,      # symbol  — watchlist name (or slice name)
+                _short_symbol(watchlist),   # ≤10 chars for VARCHAR(10)
                 "long",
                 "cfd_sweep",
                 "D1",
