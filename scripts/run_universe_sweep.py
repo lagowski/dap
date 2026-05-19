@@ -85,14 +85,18 @@ def launch_dixter(start: int, end: int, dry_run: bool) -> subprocess.Popen:
         "--watchlist", WATCHLIST,
         "--slice-start", str(start),
         "--slice-end",   str(end),
-        "--concurrency", "5",
+        "--concurrency", "2",
     ]
     if dry_run:
         cmd.append("--dry-run")
     env = os.environ.copy()
-    env["OLLAMA_URL"]     = "http://localhost:11434"
-    env["OLLAMA_MODEL"]   = "qwen2.5:7b"
-    env["PROMPT_FORMAT"]  = "toon"
+    env["OLLAMA_URL"]           = "http://localhost:11434"
+    env["OLLAMA_MODEL"]         = "qwen2.5:3b"   # 3b fits fully in 8GB VRAM — 7b overflows to CPU
+    env["PROMPT_FORMAT"]        = "toon"
+    env["MT5_GATEWAY_URL"]      = os.getenv("MT5_GATEWAY_URL", "http://10.0.0.1:8001")
+    env["FINNHUB_API_KEY"]      = os.getenv("FINNHUB_API_KEY", "")
+    env["LLM_TIMEOUT_SECONDS"]  = "600"
+    env["FETCH_TIMEOUT_SECONDS"] = "30"
     print(f"[DIXTER]    launching symbols {start}–{end}  (qwen2.5:7b GPU)")
     return subprocess.Popen(cmd, env=env)
 
@@ -105,7 +109,7 @@ def launch_dixterpc(start: int, end: int, dry_run: bool) -> subprocess.Popen:
         f"python3 -m cfd.sweep "
         f"--watchlist {WATCHLIST} "
         f"--slice-start {start} --slice-end {end} "
-        f"--concurrency 5"
+        f"--concurrency 2"
     )
     if dry_run:
         sweep_cmd += " --dry-run"
