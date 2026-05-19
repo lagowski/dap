@@ -43,28 +43,40 @@ def workload_type_exists(conn: psycopg.Connection) -> bool:
         return cur.fetchone() is not None
 
 
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+
+
 def insert_cfd_job(conn: psycopg.Connection, watchlist: str) -> int:
     """Insert one cfd_sweep job into training_jobs. Returns the new job id.
 
     The *watchlist* value is stored in the ``symbol`` column and is used by
     the Orchestrator / run_cfd_sweep.sh to identify which watchlist (or slice)
     to process.  Examples: ``"daily"``, ``"daily_0_30"``, ``"daily_30_60"``.
+
+    The ``metadata`` JSONB column carries the runtime parameters the Orchestrator
+    passes to start_cfd_job() → run_cfd_sweep.sh.
     """
+    metadata = json.dumps({
+        "launch_script": "~/cfd/scripts/run_cfd_sweep.sh",
+        "watchlist":     watchlist,
+        "model":         OLLAMA_MODEL,
+    })
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO training_jobs
                (symbol, direction, signal_name, timeframe,
-                workload_type, status, queue_type)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)
+                workload_type, status, queue_type, metadata)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                RETURNING id""",
             (
                 watchlist,      # symbol  — watchlist name (or slice name)
-                "long",         # direction — convention
-                "cfd_sweep",    # signal_name
-                "D1",           # timeframe
-                "cfd_sweep",    # workload_type (new column)
+                "long",
+                "cfd_sweep",
+                "D1",
+                "cfd_sweep",
                 "pending",
                 "cfd",
+                metadata,
             ),
         )
         row = cur.fetchone()
