@@ -260,10 +260,11 @@ def _build_prompt_toon(symbol: str, strategy: str, raw_inputs: dict) -> str:
         f"BUY≥{threshold}."
         f"{strategy_note}{fundamentals_rules}\n"
         f"Data:\n{toon_data}\n"
+        "In your rationale cite specific numbers from the data above (e.g. RSI, EPS, PE, revenue growth, price change).\n"
         "Return ONLY JSON:\n"
         '{"fundamentals":0.0,"news_sentiment":0.0,"sector_momentum":0.0,'
         '"technicals":0.0,"risk":0.0,'
-        '"decision":"BUY or PASS or HOLD","rationale":"2-3 sentences",'
+        '"decision":"BUY or PASS or HOLD","rationale":"2-3 sentences citing specific data values",'
         '"key_risks":["r1"],"key_catalysts":["c1"]}'
     )
 
