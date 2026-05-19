@@ -191,13 +191,13 @@ async def score_and_decide(
                 except Exception as ds_exc:
                     raise RuntimeError(f"Both claude-p and DeepSeek failed. bridge: {exc}; DeepSeek: {ds_exc}") from ds_exc
         else:
-            # small-cap (default): Gemma4 primary → DeepSeek fallback
+            # small-cap (default): Ollama primary → DeepSeek fallback
             try:
                 response_text = await asyncio.wait_for(
                     _call_gemma4(client, prompt),
                     timeout=timeout,
                 )
-                llm_provider = "gemma4"
+                llm_provider = OLLAMA_MODEL.split(":")[0]  # e.g. "qwen2.5" or "gemma4"
             except (asyncio.TimeoutError, Exception) as exc:
                 is_timeout = isinstance(exc, asyncio.TimeoutError)
                 if is_timeout:
