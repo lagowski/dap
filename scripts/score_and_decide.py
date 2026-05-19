@@ -201,9 +201,12 @@ async def score_and_decide(
             except (asyncio.TimeoutError, Exception) as exc:
                 is_timeout = isinstance(exc, asyncio.TimeoutError)
                 if is_timeout:
-                    logger.warning("Gemma4 timeout after %ds, falling back to DeepSeek", timeout)
+                    logger.warning("Ollama timeout after %ds", timeout)
                 else:
-                    logger.warning("Gemma4 error (%s), falling back to DeepSeek", exc)
+                    logger.warning("Ollama error: %s", exc)
+                # Only fall back to DeepSeek if an API key is configured
+                if not deepseek_key:
+                    raise RuntimeError(f"Ollama failed and no DeepSeek key configured: {exc}") from exc
                 try:
                     resp = await client.post(
                         f"{deepseek_url}/chat/completions",
@@ -215,12 +218,12 @@ async def score_and_decide(
                     response_text = resp.json()["choices"][0]["message"]["content"]
                     llm_provider = "deepseek"
                 except Exception as ds_exc:
-                    raise RuntimeError(f"Both Gemma4 and DeepSeek failed. Gemma4: {exc}; DeepSeek: {ds_exc}") from ds_exc
+                    raise RuntimeError(f"Both Ollama and DeepSeek failed. Ollama: {exc}; DeepSeek: {ds_exc}") from ds_exc
 
         # --- validate LLM response against ScoreOutput schema ---
         async def _retry_llm(fix_prompt: str) -> str:
             """Re-call the same provider that produced the first response."""
-            if llm_provider == "gemma4":
+            if llm_provider in ("gemma4", "qwen2.5", "llama3.2") or llm_provider.startswith(("gemma", "qwen", "llama", "mistral")):
                 return await _call_gemma4(client, fix_prompt)
             if llm_provider == "claude-p":
                 return await _call_claude_bridge(client, fix_prompt)
