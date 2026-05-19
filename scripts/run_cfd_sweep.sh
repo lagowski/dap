@@ -24,6 +24,9 @@ if [[ "$WATCHLIST" =~ ^(.+)_([0-9]+)_([0-9]+)$ ]]; then
     SLICE_START="${BASH_REMATCH[2]}"
     SLICE_END="${BASH_REMATCH[3]}"
 fi
+# Load trading env (DATABASE_URL + other credentials) if present on this machine
+[ -f ~/trading/.env ] && source ~/trading/.env
+
 JOB_ID="${JOB_ID:-local-$(date +%s)}"
 MACHINE_NAME="${MACHINE_NAME:-$(hostname)}"
 OLLAMA_URL="http://localhost:11434"
