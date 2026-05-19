@@ -1,15 +1,20 @@
-"""deadman_alert.py — fires at 07:15 UTC if Claude second-pass silently skipped.
+"""deadman_alert.py — two dead-man checks for the CFD pipeline.
 
-Checks two failure modes:
-  1. Sweep ran and produced BUY rows, but claude_decision is still NULL — Claude pass failed.
-  2. No sweep rows at all for today — the Gemma4 sweep itself may have not run.
+Morning check (07:15 UTC, --morning or default):
+  1. Sweep ran + produced BUY rows, but claude_decision is NULL — Claude pass failed.
+  2. No cfd_research_runs rows at all today — Gemma4 sweep didn't run.
 
-Only runs Mon–Fri (enforced by CronJob schedule).
+EOD check (23:59 UTC, --eod):
+  3. No cfd_sweep row in training_jobs reached status='completed' today —
+     Phase 2 dispatch either never fired or every slice failed.
+
+Only runs Mon–Fri (enforced by CronJob schedules).
 """
 from __future__ import annotations
 
 import logging
 import os
+import sys
 from datetime import date
 
 import httpx
@@ -82,6 +87,50 @@ def check(conn: psycopg.Connection) -> None:
         logger.info("Dead-man check passed — %d sweep rows, no unreviewed BUYs", total_today)
 
 
+def check_eod(conn: psycopg.Connection) -> None:
+    """EOD check (23:59 UTC): verify at least one cfd_sweep job completed today."""
+    today = date.today()
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT COUNT(*) FROM training_jobs
+               WHERE workload_type = 'cfd_sweep'
+                 AND created_at::date = %s
+                 AND status = 'completed'""",
+            (today,),
+        )
+        completed: int = cur.fetchone()[0]
+
+    if completed == 0:
+        # Also check if any were even attempted today
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*), string_agg(status, ', ') FROM training_jobs "
+                "WHERE workload_type = 'cfd_sweep' AND created_at::date = %s",
+                (today,),
+            )
+            total, statuses = cur.fetchone()
+
+        if total == 0:
+            detail = "No cfd_sweep jobs were inserted today — CronJob may not have fired."
+        else:
+            detail = f"{total} job(s) inserted but none completed. Statuses: {statuses}."
+
+        msg = (
+            f"⚠️ CFD sweep EOD alert — {today}\n"
+            f"{detail}\n"
+            "Check: kubectl logs -n trading -l job=daily-watchlist --tail=50\n"
+            "       kubectl get pods -n trading | grep cfd"
+        )
+        logger.warning(msg)
+        send_telegram(msg)
+    else:
+        logger.info("EOD check passed — %d cfd_sweep job(s) completed today", completed)
+
+
 if __name__ == "__main__":
+    eod = "--eod" in sys.argv
     with psycopg.connect(DATABASE_URL) as conn:
-        check(conn)
+        if eod:
+            check_eod(conn)
+        else:
+            check(conn)

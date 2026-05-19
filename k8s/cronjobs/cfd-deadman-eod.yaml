@@ -1,0 +1,32 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cfd-deadman-eod
+  namespace: trading
+  labels:
+    app: cfd
+    job: deadman-eod
+spec:
+  schedule: "59 23 * * 1-5"   # Mon–Fri 23:59 UTC — end of trading day
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: cfd-research
+              image: ghcr.io/dixter999/cfd-research:latest
+              args: ["python", "scripts/deadman_alert.py", "--eod"]
+              envFrom:
+                - secretRef:
+                    name: cfd-research-env
+              resources:
+                requests:
+                  memory: "128Mi"
+                  cpu: "50m"
+                limits:
+                  memory: "256Mi"
+                  cpu: "100m"
+          imagePullSecrets:
+            - name: ghcr-pull-secret
