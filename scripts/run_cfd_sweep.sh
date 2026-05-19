@@ -78,4 +78,24 @@ docker run --rm \
 
 EXIT_CODE=$?
 log "Sweep finished: exit=$EXIT_CODE"
+
+# Write completion back to training_jobs so the Orchestrator knows this machine is free.
+# JOB_ID is the integer training_jobs.id when set by the Orchestrator (confirmed via
+# container name pattern cfd-sweep-<id>). Falls back to local-<timestamp> for manual
+# runs where there is no DB row to update — the WHERE clause simply matches 0 rows.
+if [ -n "${JOB_ID:-}" ] && [ -n "${DATABASE_URL:-}" ]; then
+  if [ "$EXIT_CODE" -eq 0 ]; then
+    psql "$DATABASE_URL" -c \
+      "UPDATE training_jobs SET status='completed', updated_at=NOW() \
+       WHERE id='$JOB_ID' AND workload_type='cfd_sweep'" 2>/dev/null || true
+    log "DB writeback: status=completed for job $JOB_ID"
+  else
+    psql "$DATABASE_URL" -c \
+      "UPDATE training_jobs SET status='failed', \
+       error_message='sweep exit code $EXIT_CODE', updated_at=NOW() \
+       WHERE id='$JOB_ID' AND workload_type='cfd_sweep'" 2>/dev/null || true
+    log "DB writeback: status=failed (exit=$EXIT_CODE) for job $JOB_ID"
+  fi
+fi
+
 exit $EXIT_CODE
