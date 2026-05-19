@@ -75,6 +75,7 @@ docker run --rm \
   -e TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}" \
   -e TELEGRAM_CHAT_ID="${TELEGRAM_CHAT_ID:-}" \
   -e FINNHUB_API_KEY="${FINNHUB_API_KEY:-}" \
+  -e LLM_TIMEOUT_SECONDS="${LLM_TIMEOUT_SECONDS:-600}" \
   -e MACHINE_NAME="$MACHINE_NAME" \
   "$IMAGE" \
   cfd.sweep --watchlist "$WATCHLIST" ${SLICE_START:+--slice-start $SLICE_START} ${SLICE_END:+--slice-end $SLICE_END}
