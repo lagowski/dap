@@ -27,6 +27,11 @@ fi
 # Load trading env (DATABASE_URL + other credentials) if present on this machine
 [ -f ~/trading/.env ] && source ~/trading/.env
 
+# Build DATABASE_URL from components if not already a full URL
+if [ -z "${DATABASE_URL:-}" ] && [ -n "${AI_MODEL_DB_HOST:-}" ]; then
+    DATABASE_URL="postgresql://${AI_MODEL_DB_USER}:${AI_MODEL_DB_PASSWORD}@${AI_MODEL_DB_HOST}:${AI_MODEL_DB_PORT}/${AI_MODEL_DB_NAME}"
+fi
+
 JOB_ID="${JOB_ID:-local-$(date +%s)}"
 MACHINE_NAME="${MACHINE_NAME:-$(hostname)}"
 OLLAMA_URL="http://localhost:11434"
