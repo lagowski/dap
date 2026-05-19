@@ -1,0 +1,32 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cfd-calibration-report
+  namespace: trading
+  labels:
+    app: cfd
+    job: calibration-report
+spec:
+  schedule: "0 8 * * 1"   # Monday 08:00 UTC — after fill-outcomes (07:30) has run
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: cfd-research
+              image: ghcr.io/dixter999/cfd-research:latest
+              args: ["python", "scripts/calibration_report.py"]
+              envFrom:
+                - secretRef:
+                    name: cfd-research-env
+              resources:
+                requests:
+                  memory: "128Mi"
+                  cpu: "50m"
+                limits:
+                  memory: "256Mi"
+                  cpu: "100m"
+          imagePullSecrets:
+            - name: ghcr-pull-secret

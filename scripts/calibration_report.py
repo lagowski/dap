@@ -2,32 +2,35 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections import defaultdict
 from typing import Any
 
+import httpx
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+logger = logging.getLogger(__name__)
+
 CALIBRATION_SQL = """\
-SELECT r.symbol, r.strategy, r.sector, o.return_60d
+SELECT r.symbol, r.strategy, u.sector, o.return_60d
   FROM cfd_research_runs r
   JOIN cfd_outcomes o ON o.research_run_id = r.id
+  LEFT JOIN cfd_universe u ON u.symbol = r.symbol
  WHERE r.decision = 'BUY'
    AND o.return_60d IS NOT NULL
 """
 
+TELEGRAM_TOKEN   = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+
 
 def _get_connection():  # pragma: no cover
-    """Return a psycopg connection using env vars."""
     import psycopg  # noqa: PLC0415
     from dotenv import load_dotenv  # noqa: PLC0415
 
     load_dotenv()
-    return psycopg.connect(
-        host=os.environ["DB_HOST"],
-        port=int(os.environ.get("DB_PORT", "5432")),
-        dbname=os.environ["DB_NAME"],
-        user=os.environ["DB_USER"],
-        password=os.environ["DB_PASSWORD"],
-    )
+    return psycopg.connect(os.environ["DATABASE_URL"])
 
 
 def generate_report(conn: Any) -> dict[str, Any]:
@@ -50,16 +53,17 @@ def generate_report(conn: Any) -> dict[str, Any]:
 
     wins = sum(1 for r in rows if r[3] > 0)
     losses = total - wins
-    avg_return = round(sum(r[3] for r in rows) / total, 1)
+    # return_60d is stored as a decimal (0.12 = +12%) — multiply by 100 for display
+    avg_return = round(sum(r[3] for r in rows) / total * 100, 1)
 
     sector_sums: dict[str, list[float]] = defaultdict(list)
     strategy_sums: dict[str, list[float]] = defaultdict(list)
 
     for _symbol, strategy, sector, return_60d in rows:
         sector_key = sector if sector is not None else "Unknown"
-        sector_sums[sector_key].append(return_60d)
+        sector_sums[sector_key].append(return_60d * 100)
         if strategy is not None:
-            strategy_sums[strategy].append(return_60d)
+            strategy_sums[strategy].append(return_60d * 100)
 
     sector_breakdown = {
         k: round(sum(v) / len(v), 1) for k, v in sorted(sector_sums.items())
@@ -120,11 +124,64 @@ def format_report(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def format_telegram(data: dict[str, Any]) -> str | None:
+    """Return a Telegram-ready summary, or None if there's no data yet."""
+    total = data["total"]
+    if total == 0:
+        return None
+
+    avg = data["avg_return_60d"]
+    sign = "+" if avg >= 0 else ""
+    lines = [
+        f"📊 CFD Calibration Report",
+        f"BUY calls with 60d outcomes: {total}",
+        f"Win rate: {data['win_rate']}%  ({data['wins']}↑ / {data['losses']}↓)",
+        f"Avg 60d return: {sign}{avg}%",
+    ]
+
+    if data["sector_breakdown"]:
+        best = max(data["sector_breakdown"].items(), key=lambda x: x[1])
+        worst = min(data["sector_breakdown"].items(), key=lambda x: x[1])
+        best_s = "+" if best[1] >= 0 else ""
+        worst_s = "+" if worst[1] >= 0 else ""
+        lines.append(f"Best sector:  {best[0]} ({best_s}{best[1]}%)")
+        lines.append(f"Worst sector: {worst[0]} ({worst_s}{worst[1]}%)")
+
+    if data["strategy_breakdown"]:
+        lines.append("")
+        for strat, ret in data["strategy_breakdown"].items():
+            s = "+" if ret >= 0 else ""
+            lines.append(f"{strat}: {s}{ret}%")
+
+    return "\n".join(lines)
+
+
+def send_telegram(text: str) -> None:
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        logger.warning("Telegram not configured")
+        return
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            client.post(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+                json={"chat_id": TELEGRAM_CHAT_ID, "text": text},
+            )
+    except Exception as exc:
+        logger.error("Telegram send failed: %s", exc)
+
+
 def main() -> None:
-    """CLI entry point — print calibration report to stdout."""
+    """CLI entry point — print report to stdout and send Telegram summary."""
     conn = _get_connection()
     data = generate_report(conn)
-    print(format_report(data))
+    report = format_report(data)
+    print(report)
+
+    tg = format_telegram(data)
+    if tg:
+        send_telegram(tg)
+    else:
+        logger.info("No calibration data yet — Telegram skipped")
 
 
 if __name__ == "__main__":
