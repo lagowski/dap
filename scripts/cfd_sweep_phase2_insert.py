@@ -43,10 +43,15 @@ def workload_type_exists(conn: psycopg.Connection) -> bool:
         return cur.fetchone() is not None
 
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
+CONTABO_MODEL = "qwen2.5:7b"  # Contabos only ever run qwen — never reads OLLAMA_MODEL env var
 
 
-def insert_cfd_job(conn: psycopg.Connection, watchlist: str) -> int:
+def insert_cfd_job(
+    conn: psycopg.Connection,
+    watchlist: str,
+    slice_start: int | None = None,
+    slice_end: int | None = None,
+) -> int:
     """Insert one cfd_sweep job into training_jobs. Returns the new job id.
 
     The *watchlist* value is stored in the ``symbol`` column and is used by
@@ -56,11 +61,15 @@ def insert_cfd_job(conn: psycopg.Connection, watchlist: str) -> int:
     The ``metadata`` JSONB column carries the runtime parameters the Orchestrator
     passes to start_cfd_job() → run_cfd_sweep.sh.
     """
-    metadata = json.dumps({
+    metadata_dict: dict = {
         "launch_script": "~/cfd/scripts/run_cfd_sweep.sh",
         "watchlist":     watchlist,
-        "model":         OLLAMA_MODEL,
-    })
+        "model":         CONTABO_MODEL,
+    }
+    if slice_start is not None:
+        metadata_dict["slice_start"] = slice_start
+        metadata_dict["slice_end"]   = slice_end
+    metadata = json.dumps(metadata_dict)
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO training_jobs
@@ -84,17 +93,17 @@ def insert_cfd_job(conn: psycopg.Connection, watchlist: str) -> int:
     return row[0] if row else -1
 
 
-def _sliced_watchlist_names(base_watchlist: str) -> list[str]:
-    """Return three slice names for parallel Contabo dispatch.
+def _sliced_watchlist_names(base_watchlist: str) -> list[tuple[str, int, int]]:
+    """Return three (slice_name, start, end) tuples for parallel Contabo dispatch.
 
-    Slices are named ``<watchlist>_0_30``, ``<watchlist>_30_60``,
-    ``<watchlist>_60_90``.  run_cfd_sweep.sh parses the ``_N_M`` suffix and
-    passes ``--slice-start N --slice-end M`` to cfd.sweep.
+    Slices are named ``<watchlist>_0_30`` etc.  run_cfd_sweep.sh parses the
+    ``_N_M`` suffix; the explicit start/end are also written into metadata so
+    the Orchestrator can pass them without re-parsing the name.
     """
     return [
-        f"{base_watchlist}_0_30",
-        f"{base_watchlist}_30_60",
-        f"{base_watchlist}_60_90",
+        (f"{base_watchlist}_0_30",   0,  30),
+        (f"{base_watchlist}_30_60", 30,  60),
+        (f"{base_watchlist}_60_90", 60,  90),
     ]
 
 
@@ -119,10 +128,9 @@ def main() -> None:
 
         if CONTABO_COUNT >= 3:
             # Insert 3 sliced jobs so each Contabo handles ~30 symbols in parallel
-            slice_names = _sliced_watchlist_names(watchlist)
             job_ids = []
-            for name in slice_names:
-                job_id = insert_cfd_job(conn, name)
+            for name, start, end in _sliced_watchlist_names(watchlist):
+                job_id = insert_cfd_job(conn, name, slice_start=start, slice_end=end)
                 job_ids.append(job_id)
             logger.info(
                 "Inserted %d sliced cfd_sweep jobs (ids=%s) for watchlist='%s' "
