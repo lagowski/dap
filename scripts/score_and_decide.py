@@ -77,9 +77,11 @@ async def validate_llm_response(
     attempts fail, ``ScoreValidationError`` is raised.
     """
     import re as _re
-    # Extract first JSON object from text (Gemma4 may wrap JSON in prose)
-    _json_match = _re.search(r"\{[^{}]*(?:\{[^{}]*\}[^{}]*)?\}", raw, _re.DOTALL)
-    _candidate = _json_match.group(0) if _json_match else raw
+    # Extract JSON from text — handles prose wrapping AND ```json``` code fences
+    # Use first-{ to last-} (greedy) to capture nested arrays/objects
+    _stripped = _re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=_re.MULTILINE)
+    _json_match = _re.search(r"\{.*\}", _stripped, _re.DOTALL)
+    _candidate = _json_match.group(0) if _json_match else _stripped
     try:
         return ScoreOutput.model_validate_json(_candidate)
     except (ValidationError, ValueError):
