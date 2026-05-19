@@ -1,11 +1,22 @@
-"""Fetch structured fundamentals JSON for a stock symbol via yfinance."""
+"""Fetch structured fundamentals JSON for a stock symbol via yfinance.
+
+Price field: if yfinance returns None (common for EU/UK symbols), falls back
+to MT5 gateway using mt5_name from cfd_universe — MT5 has price for all CFDs.
+All other fields (EPS, PE, revenue, etc.) are yfinance-only.
+"""
 
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sys
 
+import requests
 import yfinance
+
+logger = logging.getLogger(__name__)
+MT5_GATEWAY_URL = os.getenv("MT5_GATEWAY_URL", "http://10.0.0.1:8001")
 
 # Maps yfinance .info keys -> output keys
 FIELD_MAP: dict[str, str] = {
@@ -43,8 +54,58 @@ def _safe_float(value: object) -> float | None:
         return None
 
 
+def _mt5_price(symbol: str) -> float | None:
+    """Get current price from MT5 gateway via mt5_name in cfd_universe."""
+    try:
+        import psycopg
+        from dotenv import load_dotenv
+        load_dotenv()
+        db_url = os.getenv("DATABASE_URL", "")
+        if not db_url:
+            return None
+        with psycopg.connect(db_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT mt5_name FROM cfd_universe WHERE symbol = %s AND active = true",
+                    (symbol,)
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                mt5_name = row[0]
+
+        # Try tick first (live price), fall back to latest D1 bar close
+        r = requests.get(
+            f"{MT5_GATEWAY_URL}/api/market/symbols/{mt5_name}/tick",
+            timeout=5,
+        )
+        if r.status_code == 200:
+            tick = r.json()
+            price = tick.get("last") or tick.get("bid")
+            if price and price > 0:
+                return float(price)
+
+        # Fallback: latest D1 close
+        r2 = requests.get(
+            f"{MT5_GATEWAY_URL}/api/market/rates/{mt5_name}/from-pos",
+            params={"timeframe": "D1", "start_pos": 0, "count": 1},
+            timeout=5,
+        )
+        if r2.status_code == 200:
+            rates = r2.json().get("rates", [])
+            if rates:
+                return float(rates[0]["close"])
+    except Exception as exc:
+        logger.debug("MT5 price fallback failed for %s: %s", symbol, exc)
+    return None
+
+
 def fetch_fundamentals(symbol: str) -> dict:
-    """Return a dict of fundamental data for *symbol*."""
+    """Return a dict of fundamental data for *symbol*.
+
+    Price comes from yfinance when available; falls back to MT5 gateway
+    so EU/UK symbols that yfinance can't price still get a valid value.
+    """
     ticker = yfinance.Ticker(symbol)
     info: dict = ticker.info
 
@@ -56,6 +117,13 @@ def fetch_fundamentals(symbol: str) -> dict:
             result[out_key] = _safe_float(raw)
         else:
             result[out_key] = raw if raw is not None else None
+
+    # Price fallback: yfinance often returns None for EU/UK CFDs
+    if result.get("price") is None:
+        mt5_p = _mt5_price(symbol)
+        if mt5_p is not None:
+            result["price"] = mt5_p
+            logger.debug("price for %s from MT5: %.4f", symbol, mt5_p)
 
     return result
 
