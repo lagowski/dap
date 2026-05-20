@@ -17,8 +17,7 @@ spec:
           containers:
             - name: cfd-research
               image: ghcr.io/dixter999/cfd-research:latest
-              command: ["python", "/app/scripts/cfd_sweep_phase2_insert.py"]
-              args: ["daily"]
+              command: ["python", "-m", "cfd.sweep", "--watchlist", "daily"]
               envFrom:
                 - secretRef:
                     name: cfd-research-env
