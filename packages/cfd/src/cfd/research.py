@@ -260,14 +260,21 @@ def _build_prompt_toon(symbol: str, strategy: str, raw_inputs: dict) -> str:
     toon_data = encode_raw_inputs(raw_inputs)
 
     scoring_rubric = """
+Domain context (use to calibrate scores):
+  PE<15=cheap  PE 15-30=fair  PE 30-60=premium(ok if growth>20%)  PE>80=expensive  PE>150=extreme
+  Tech/AI PE up to 150 acceptable if revenue_growth>30% (PEG=PE/growth<1.5 = undervalued)
+  Utilities: PE 12-18 normal, D/E 100-200% NORMAL (not a red flag)
+  revenue_growth>50%=exceptional  20-50%=high  5-20%=solid  <0%=declining
+  RSI<30=oversold(buy signal)  30-50=neutral/bearish  50-70=bullish  >70=overbought
+
 Scoring rubric — apply these adjustments to calibrate your scores:
 TECHNICALS (base 0.50):
   RSI<30 +0.25(oversold)  RSI>70 -0.25(overbought)  RSI 30-50 -0.05  RSI 50-70 +0.05
   pct_60d>+15% +0.10  pct_60d<-15% -0.15
   vs_50sma>+5% +0.10  vs_50sma<-5% -0.10
-FUNDAMENTALS (base 0.50):
-  PE<15 +0.20  PE 15-30 +0.05  PE 30-50 -0.05  PE 50-100 -0.20  PE>100 -0.30
-  revenue_growth>+20% +0.15  revenue_growth>+5% +0.05  revenue_growth<-10% -0.20
+FUNDAMENTALS (base 0.50) — check sector context above before applying PE penalty:
+  PE<15 +0.20  PE 15-30 +0.05  PE 30-60 -0.05  PE 60-100 -0.15  PE>100 -0.20 (unless PEG<1.5)
+  revenue_growth>+30% +0.20  revenue_growth>+20% +0.15  revenue_growth>+5% +0.05  <-10% -0.20
   profit_margin>20% +0.10  profit_margin>10% +0.05  profit_margin<0% -0.20
 NEWS SENTIMENT (base 0.40):
   3+ positive headlines +0.20  1-2 positive +0.10  0 headlines = 0.40  negative -0.20
