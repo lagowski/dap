@@ -17,7 +17,7 @@ spec:
           containers:
             - name: cfd-research
               image: ghcr.io/dixter999/cfd-research:latest
-              args: ["python", "scripts/fill_outcomes.py"]
+              command: ["python", "scripts/fill_outcomes.py"]
               envFrom:
                 - secretRef:
                     name: cfd-research-env

@@ -17,7 +17,7 @@ spec:
           containers:
             - name: cfd-research
               image: ghcr.io/dixter999/cfd-research:latest
-              args: ["cfd.sweep", "--watchlist", "earnings-week"]
+              command: ["python", "-m", "cfd.sweep", "--watchlist", "earnings-week"]
               envFrom:
                 - secretRef:
                     name: cfd-research-env

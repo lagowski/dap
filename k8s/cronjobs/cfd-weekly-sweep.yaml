@@ -17,7 +17,7 @@ spec:
           containers:
             - name: cfd-research
               image: ghcr.io/dixter999/cfd-research:latest
-              args: ["cfd.sweep", "--watchlist", "all-cfd"]
+              command: ["python", "scripts/run_universe_sweep.py"]
               envFrom:
                 - secretRef:
                     name: cfd-research-env

@@ -17,7 +17,7 @@ spec:
           containers:
             - name: cfd-research
               image: ghcr.io/dixter999/cfd-research:latest
-              args: ["python", "scripts/calibration_report.py", "--telegram"]
+              command: ["python", "scripts/calibration_report.py", "--telegram"]
               envFrom:
                 - secretRef:
                     name: cfd-research-env
