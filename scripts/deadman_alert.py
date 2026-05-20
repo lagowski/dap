@@ -1,8 +1,8 @@
 """deadman_alert.py — two dead-man checks for the CFD pipeline.
 
 Morning check (07:15 UTC, --morning or default):
-  1. Sweep ran + produced BUY rows, but claude_decision is NULL — Claude pass failed.
-  2. No cfd_research_runs rows at all today — Gemma4 sweep didn't run.
+  1. Sweep ran but claude_decision is NULL on top-scored rows — Claude pass failed.
+  2. No cfd_research_runs rows at all today — sweep didn't run.
 
 EOD check (23:59 UTC, --eod):
   3. No cfd_sweep row in training_jobs reached status='completed' today —
@@ -64,21 +64,25 @@ def check(conn: psycopg.Connection) -> None:
             send_telegram(msg)
             return
 
-        # BUYs that Gemma4 found but Claude never reviewed
+        # Top-scored rows that Claude never reviewed (CLAUDE_REVIEW_MODE=top_n)
+        top_n = int(os.getenv("CLAUDE_REVIEW_TOP_N", "20"))
         cur.execute(
-            """SELECT COUNT(*) FROM cfd_research_runs
-               WHERE run_date = %s
-                 AND decision = 'BUY'
-                 AND claude_decision IS NULL""",
-            (today,),
+            """SELECT COUNT(*) FROM (
+                 SELECT id FROM cfd_research_runs
+                 WHERE run_date = %s
+                   AND claude_decision IS NULL
+                 ORDER BY score DESC
+                 LIMIT %s
+               ) t""",
+            (today, top_n),
         )
         unreviewed: int = cur.fetchone()[0]
 
     if unreviewed > 0:
         msg = (
             f"⚠️ CFD second-pass alert — {today}\n"
-            f"Claude reviewed 0 of {unreviewed} BUY signal(s) — claude_decision is NULL.\n"
-            "Likely cause: dixter-pc down or Claude Bridge (:3580) unreachable.\n"
+            f"Top {top_n} symbols have no claude_decision — Claude pass didn't run.\n"
+            "Likely cause: dixter-pc down or cfd-claude-analysis.service failed.\n"
             "Check: ssh -p 2222 dixter@10.204.201.9 'systemctl status cfd-claude-analysis'"
         )
         logger.warning(msg)
