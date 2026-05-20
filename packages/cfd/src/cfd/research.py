@@ -254,11 +254,26 @@ def _build_prompt_toon(symbol: str, strategy: str, raw_inputs: dict) -> str:
 
     toon_data = encode_raw_inputs(raw_inputs)
 
+    scoring_rubric = """
+Scoring rubric — apply these adjustments to calibrate your scores:
+TECHNICALS (base 0.50):
+  RSI<30 +0.25(oversold)  RSI>70 -0.25(overbought)  RSI 30-50 -0.05  RSI 50-70 +0.05
+  pct_60d>+15% +0.10  pct_60d<-15% -0.15
+  vs_50sma>+5% +0.10  vs_50sma<-5% -0.10
+FUNDAMENTALS (base 0.50):
+  PE<15 +0.20  PE 15-30 +0.05  PE 30-50 -0.05  PE 50-100 -0.20  PE>100 -0.30
+  revenue_growth>+20% +0.15  revenue_growth>+5% +0.05  revenue_growth<-10% -0.20
+  profit_margin>20% +0.10  profit_margin>10% +0.05  profit_margin<0% -0.20
+NEWS SENTIMENT (base 0.40):
+  3+ positive headlines +0.20  1-2 positive +0.10  0 headlines = 0.40  negative -0.20
+Clamp all scores to [0.0, 1.0] after adjustments."""
+
     return (
         f"Score {symbol} ({strategy}) for CFD. "
         f"Weights: fund×0.30 news×0.20 sector×0.20 tech×0.20 risk×0.10. "
         f"BUY≥{threshold}."
-        f"{strategy_note}{fundamentals_rules}\n"
+        f"{strategy_note}{fundamentals_rules}"
+        f"{scoring_rubric}\n"
         f"Data:\n{toon_data}\n"
         "In your rationale cite specific numbers from the data above (e.g. RSI, EPS, PE, revenue growth, price change).\n"
         "Return ONLY JSON:\n"
