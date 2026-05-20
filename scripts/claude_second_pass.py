@@ -1,14 +1,16 @@
-"""claude_second_pass.py — deep-dive analysis on today's BUY decisions via Claude Bridge.
+"""claude_second_pass.py — deep-dive analysis on today's BUY decisions via Claude CLI.
 
-Runs at 06:50 UTC after the Gemma4 sweep (06:00-06:40). For each BUY decision
-from today's sweep, calls Claude Bridge with an enriched prompt that includes:
-  - Gemma4's 5-dimension scores and rationale (as context, not gospel)
+Runs at 06:50 UTC after the local LLM sweep (06:00-06:40). For each top-N symbol
+from today's sweep, calls the claude CLI directly as a subprocess (Mode B,
+subscription budget) with an enriched prompt that includes:
+  - Local LLM's 5-dimension scores and rationale (as context, not gospel)
   - Full raw_inputs (fundamentals, technicals with 60d history, news, sector)
   - Cross-symbol context (all today's BUY candidates ranked together)
   - Explicit strategy mandate (small-cap vs large-cap fit check)
 
-Claude Bridge runs on dixter-pc only (GPU, local, no API billing beyond subscription).
-Max 5 calls per day to keep within reasonable usage.
+Runs on any host where `claude` CLI is installed. Set CLAUDE_BRIDGE_HOST=user@host:port
+to SSH to a faster machine (e.g. dixter@192.168.1.100:2222 for ~2× speedup).
+Max 5 calls per day (CLAUDE_MAX_SYMBOLS env) to keep within reasonable usage.
 
 Output:
   - Updates cfd_research_runs.claude_decision / claude_score / claude_rationale
@@ -20,6 +22,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 from datetime import date
 
@@ -32,10 +35,32 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 DATABASE_URL     = os.getenv("DATABASE_URL", "")
-BRIDGE_URL       = os.getenv("CLAUDE_BRIDGE_URL", "http://10.204.201.9:3580")
 TELEGRAM_TOKEN   = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 MAX_SYMBOLS      = int(os.getenv("CLAUDE_MAX_SYMBOLS", "5"))
+
+# Claude subprocess helpers
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]|\x1b[()][AB012]|\x1b[=>]")
+_BOX_CHARS = set("─│╭╮╰╯┤├┬┴┼━┃┡┩┢┪")
+_SPINNER_CHARS = set("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+_NESTING_GUARDS = [
+    "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION", "CLAUDE_CODE_PARENT_SESSION",
+]
+
+
+def _clean_claude_output(raw: str) -> str:
+    text = _ANSI_RE.sub("", raw)
+    lines = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            lines.append(line); continue
+        if all(c in _BOX_CHARS or c == " " for c in s): continue
+        if all(c in _SPINNER_CHARS for c in s): continue
+        if "Welcome back" in s or "Tips for getting started" in s: continue
+        lines.append(line)
+    return "\n".join(lines).strip()
 
 
 def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
@@ -146,20 +171,45 @@ def build_claude_prompt(run: dict, all_buys: list[dict]) -> str:
 
 
 def call_bridge(prompt: str) -> dict | None:
-    """POST to Claude Bridge and return parsed JSON response."""
+    """Call claude CLI directly via subprocess (Mode B, subscription budget).
+
+    Set CLAUDE_BRIDGE_HOST=user@host:port to run on a remote machine via SSH.
+    Example: CLAUDE_BRIDGE_HOST=dixter@192.168.1.100:2222 (dixter-pc, ~2× faster).
+    Defaults to running locally.
+    """
+    bridge_host = os.getenv("CLAUDE_BRIDGE_HOST", "")
+    env = os.environ.copy()
+    for k in _NESTING_GUARDS:
+        env.pop(k, None)
+
     try:
-        with httpx.Client(timeout=60.0) as client:
-            resp = client.post(
-                f"{BRIDGE_URL}/ask",
-                json={"question": prompt, "provider": "claude"},
+        if bridge_host:
+            user_host, _, port_str = bridge_host.rpartition(":")
+            port = int(port_str) if port_str.isdigit() else 22
+            prompt_escaped = prompt.replace("'", "'\\''")
+            ssh_cmd = (
+                f"echo '{prompt_escaped}' | "
+                f"claude --dangerously-skip-permissions --allowedTools '' --max-turns 1"
             )
-            resp.raise_for_status()
-            raw_text = resp.json().get("response") or resp.json().get("answer") or ""
-            m = re.search(r"\{.*\}", raw_text, re.DOTALL)
-            if m:
-                return json.loads(m.group(0))
+            proc = subprocess.run(
+                ["ssh", "-p", str(port), user_host, ssh_cmd],
+                capture_output=True, text=True, timeout=180,
+            )
+        else:
+            proc = subprocess.run(
+                ["claude", "--dangerously-skip-permissions",
+                 "--allowedTools", "", "--max-turns", "1"],
+                input=prompt,
+                capture_output=True, text=True, env=env, timeout=180,
+            )
+
+        raw_text = _clean_claude_output(proc.stdout + proc.stderr)
+        m = re.search(r"\{.*\}", raw_text, re.DOTALL)
+        if m:
+            return json.loads(m.group(0))
+        logger.warning("Claude: no JSON in output — first 200 chars: %s", raw_text[:200])
     except Exception as exc:
-        logger.error("Claude Bridge call failed: %s", exc)
+        logger.error("Claude subprocess call failed: %s", exc)
     return None
 
 
@@ -219,7 +269,7 @@ def main() -> None:
     results = []
     for run in buys:
         symbol = run["symbol"]
-        logger.info("Calling Claude Bridge for %s (Gemma4 score=%.3f)...", symbol, run["score"])
+        logger.info("Calling Claude for %s (local LLM score=%.3f)...", symbol, run["score"])
         prompt = build_claude_prompt(run, buys)
         result = call_bridge(prompt)
         if not result:
