@@ -171,13 +171,26 @@ def send_telegram(text: str) -> None:
 
 
 def main() -> None:
-    """CLI entry point — print report to stdout and send Telegram summary."""
+    """CLI entry point — print report to stdout, optionally send Telegram.
+
+    Pass --telegram to send the Telegram summary. Without it the report is
+    printed to stdout only — safe for manual/debug runs.
+    """
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--telegram", action="store_true",
+                        help="Send Telegram summary (omit for dry-run / manual use)")
+    args = parser.parse_args()
+
     conn = _get_connection()
     data = generate_report(conn)
     report = format_report(data)
     print(report)
 
     tg = format_telegram(data)
+    if not args.telegram:
+        logger.info("Dry run — pass --telegram to send to Telegram")
+        return
     if tg:
         send_telegram(tg)
     else:
