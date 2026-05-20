@@ -7,7 +7,7 @@ metadata:
     app: cfd
     sweep: symbol-selection
 spec:
-  schedule: "45 5 * * 1-5"
+  schedule: "45 7 * * 1-5"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 1

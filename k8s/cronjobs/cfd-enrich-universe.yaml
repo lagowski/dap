@@ -7,7 +7,7 @@ metadata:
     app: cfd
     sweep: enrich-universe
 spec:
-  schedule: "0 4 * * 0"   # Sunday 04:00 UTC
+  schedule: "0 6 * * 0"   # Sunday 06:00 CEST (04:00 UTC)
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 2
   failedJobsHistoryLimit: 1

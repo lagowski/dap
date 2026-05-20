@@ -7,7 +7,7 @@ metadata:
     app: cfd
     job: deadman-eod
 spec:
-  schedule: "59 23 * * 1-5"   # Mon–Fri 23:59 UTC — end of trading day
+  schedule: "59 1 * * 2-6"   # Tue–Sat 01:59 CEST (Mon–Fri 23:59 UTC)
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:

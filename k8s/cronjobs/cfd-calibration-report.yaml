@@ -7,7 +7,7 @@ metadata:
     app: cfd
     job: calibration-report
 spec:
-  schedule: "0 8 * * 1"   # Monday 08:00 UTC — after fill-outcomes (07:30) has run
+  schedule: "0 10 * * 1"   # Monday 10:00 CEST (08:00 UTC) — after fill-outcomes
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:

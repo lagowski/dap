@@ -7,7 +7,7 @@ metadata:
     app: cfd
     sweep: daily-watchlist
 spec:
-  schedule: "0 6 * * 1-5"
+  schedule: "0 8 * * 1-5"
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:

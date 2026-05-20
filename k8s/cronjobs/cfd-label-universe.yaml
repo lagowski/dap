@@ -6,7 +6,7 @@ metadata:
   labels:
     app: cfd
 spec:
-  schedule: "30 3 * * 0"   # Sunday 03:30 UTC (before enrich at 04:00)
+  schedule: "30 5 * * 0"   # Sunday 05:30 CEST (03:30 UTC)
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 2
   failedJobsHistoryLimit: 1

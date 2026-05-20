@@ -7,7 +7,7 @@ metadata:
     app: cfd
     sweep: weekly
 spec:
-  schedule: "0 2 * * 6"
+  schedule: "0 4 * * 6"
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:

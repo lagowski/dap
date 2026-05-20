@@ -7,7 +7,7 @@ metadata:
     app: cfd
     job: fill-outcomes
 spec:
-  schedule: "30 7 * * 1"   # Monday 07:30 UTC — 30d outcomes available from ~4 weeks prior
+  schedule: "30 9 * * 1"   # Monday 09:30 CEST (07:30 UTC)
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:

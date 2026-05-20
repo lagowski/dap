@@ -7,7 +7,7 @@ metadata:
     app: cfd
     sweep: discover-candidates
 spec:
-  schedule: "30 5 * * 1-5"   # Mon-Fri 05:30 UTC (before symbol selection at 05:45)
+  schedule: "30 7 * * 1-5"   # Mon–Fri 07:30 CEST (05:30 UTC)
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 1

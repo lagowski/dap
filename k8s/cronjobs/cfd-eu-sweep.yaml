@@ -7,7 +7,7 @@ metadata:
     app: cfd
     sweep: eu-daily
 spec:
-  schedule: "30 15 * * 1-5"   # Mon–Fri 15:30 UTC — EU markets close
+  schedule: "0 18 * * 1-5"   # Mon–Fri 18:00 CEST (16:00 UTC) — after EU close 15:30 UTC
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:

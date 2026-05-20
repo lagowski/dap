@@ -7,7 +7,7 @@ metadata:
     app: cfd
     job: deadman-alert
 spec:
-  schedule: "15 7 * * 1-5"   # Mon–Fri 07:15 UTC — 25 min after Claude pass should finish
+  schedule: "15 9 * * 1-5"   # Mon–Fri 09:15 CEST (07:15 UTC)
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
