@@ -1,4 +1,4 @@
-"""Score-and-decide pipeline with Gemma4 primary / DeepSeek fallback."""
+"""Score-and-decide pipeline — local LLM via Ollama (no external API fallback)."""
 
 from __future__ import annotations
 
@@ -19,14 +19,13 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 
-
 # ---------------------------------------------------------------------------
 # Pydantic v2 schema for LLM scoring output
 # ---------------------------------------------------------------------------
 
 
 class ScoreOutput(BaseModel):
-    """Validated LLM scoring output. All sub-scores optional for Gemma4 compat."""
+    """Validated LLM scoring output."""
 
     model_config = {"extra": "ignore"}
 
@@ -43,7 +42,6 @@ class ScoreOutput(BaseModel):
     @field_validator("key_risks", "key_catalysts", mode="before")
     @classmethod
     def _coerce_list(cls, v: object) -> list[str]:
-        """Gemma4 often returns a comma-separated string instead of a JSON array."""
         if isinstance(v, list):
             return [str(i) for i in v]
         if isinstance(v, str):
@@ -51,7 +49,7 @@ class ScoreOutput(BaseModel):
         return []
 
     def model_post_init(self, __context: object) -> None:
-        pass  # scores are validated as 0-1 natively; no normalisation needed
+        pass
 
 
 class ScoreValidationError(Exception):
@@ -60,9 +58,7 @@ class ScoreValidationError(Exception):
     def __init__(self, first_response: str, second_response: str) -> None:
         self.first_response = first_response
         self.second_response = second_response
-        super().__init__(
-            "LLM output failed schema validation on both attempts"
-        )
+        super().__init__("LLM output failed schema validation on both attempts")
 
 
 async def validate_llm_response(
@@ -70,15 +66,8 @@ async def validate_llm_response(
     *,
     retry_llm: Callable[[str], Awaitable[str]] | None = None,
 ) -> ScoreOutput:
-    """Parse *raw* JSON into a ``ScoreOutput``, retrying once on failure.
-
-    If the first parse raises ``ValidationError`` and *retry_llm* is provided,
-    a second attempt is made by asking the LLM to fix its JSON.  If both
-    attempts fail, ``ScoreValidationError`` is raised.
-    """
+    """Parse *raw* JSON into a ``ScoreOutput``, retrying once on failure."""
     import re as _re
-    # Extract JSON from text — handles prose wrapping AND ```json``` code fences
-    # Use first-{ to last-} (greedy) to capture nested arrays/objects
     _stripped = _re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=_re.MULTILINE)
     _json_match = _re.search(r"\{.*\}", _stripped, _re.DOTALL)
     _candidate = _json_match.group(0) if _json_match else _stripped
@@ -108,17 +97,14 @@ async def validate_llm_response(
 
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma4:e2b")
-DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
-DEEPSEEK_API_URL = os.getenv("DEEPSEEK_API_URL", "https://api.deepseek.com/v1")
-CLAUDE_BRIDGE_URL = os.getenv("CLAUDE_BRIDGE_URL", "http://localhost:3580")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 LLM_TIMEOUT_SECONDS = int(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
 
 
-async def _call_gemma4(client: httpx.AsyncClient, prompt: str) -> str:
+async def _call_ollama(client: httpx.AsyncClient, prompt: str) -> str:
     """Call Ollama's generate endpoint. Reads OLLAMA_URL/MODEL at call time."""
-    url   = os.getenv("OLLAMA_URL",   OLLAMA_URL)    # re-read: allows test overrides
-    model = os.getenv("OLLAMA_MODEL", OLLAMA_MODEL)  # re-read: allows test overrides
+    url   = os.getenv("OLLAMA_URL",   OLLAMA_URL)
+    model = os.getenv("OLLAMA_MODEL", OLLAMA_MODEL)
     resp = await client.post(
         f"{url}/api/generate",
         json={"model": model, "prompt": prompt, "stream": False},
@@ -128,33 +114,6 @@ async def _call_gemma4(client: httpx.AsyncClient, prompt: str) -> str:
     return resp.json()["response"]
 
 
-async def _call_deepseek(client: httpx.AsyncClient, prompt: str) -> str:
-    """Call DeepSeek via OpenAI-compatible chat/completions endpoint."""
-    resp = await client.post(
-        f"{DEEPSEEK_API_URL}/chat/completions",
-        headers={"Authorization": f"Bearer {DEEPSEEK_API_KEY}"},
-        json={
-            "model": "deepseek-chat",
-            "messages": [{"role": "user", "content": prompt}],
-        },
-        timeout=60.0,
-    )
-    resp.raise_for_status()
-    return resp.json()["choices"][0]["message"]["content"]
-
-
-async def _call_claude_bridge(client: httpx.AsyncClient, prompt: str) -> str:
-    """Call claude-p bridge via /v1/messages endpoint."""
-    bridge_url = os.getenv("CLAUDE_BRIDGE_URL", "http://localhost:3580")
-    resp = await client.post(
-        f"{bridge_url}/v1/messages",
-        json={"messages": [{"role": "user", "content": prompt}]},
-        timeout=60.0,
-    )
-    resp.raise_for_status()
-    return resp.json()["content"][0]["text"]
-
-
 async def score_and_decide(
     prompt: str,
     *,
@@ -162,86 +121,30 @@ async def score_and_decide(
     db_session: AsyncSession | None = None,
     run_id: int | None = None,
 ) -> dict:
-    """Score a research prompt with Gemma4, falling back to DeepSeek on timeout.
+    """Score a research prompt with the local Ollama model.
 
-    Returns a dict with at least ``llm_provider`` and ``response`` keys.
+    Raises RuntimeError if Ollama is unreachable or times out — no external
+    API fallback. Use OLLAMA_URL / OLLAMA_MODEL env vars to configure the model.
     """
-    timeout = int(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
-    deepseek_url = os.getenv("DEEPSEEK_API_URL", "https://api.deepseek.com/v1")
-    deepseek_key = os.getenv("DEEPSEEK_API_KEY", "")
+    timeout = int(os.getenv("LLM_TIMEOUT_SECONDS", str(LLM_TIMEOUT_SECONDS)))
 
     async with httpx.AsyncClient() as client:
-        # --- primary: Gemma4 via Ollama (all strategies) ---
-        if strategy == "large-cap":
-            # large-cap: claude-p bridge primary → DeepSeek fallback
-            try:
-                response_text = await asyncio.wait_for(
-                    _call_claude_bridge(client, prompt),
-                    timeout=timeout,
-                )
-                llm_provider = "claude-p"
-            except (asyncio.TimeoutError, httpx.TimeoutException, httpx.ConnectError, Exception) as exc:
-                logger.warning("claude-p bridge unavailable (%s), falling back to DeepSeek", exc)
-                try:
-                    resp = await client.post(
-                        f"{deepseek_url}/chat/completions",
-                        headers={"Authorization": f"Bearer {deepseek_key}"},
-                        json={"model": "deepseek-chat", "messages": [{"role": "user", "content": prompt}]},
-                        timeout=60.0,
-                    )
-                    resp.raise_for_status()
-                    response_text = resp.json()["choices"][0]["message"]["content"]
-                    llm_provider = "deepseek"
-                except Exception as ds_exc:
-                    raise RuntimeError(f"Both claude-p and DeepSeek failed. bridge: {exc}; DeepSeek: {ds_exc}") from ds_exc
-        else:
-            # small-cap (default): Ollama primary → DeepSeek fallback
-            try:
-                response_text = await asyncio.wait_for(
-                    _call_gemma4(client, prompt),
-                    timeout=timeout,
-                )
-                llm_provider = os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).split(":")[0]
-            except (asyncio.TimeoutError, Exception) as exc:
-                is_timeout = isinstance(exc, asyncio.TimeoutError)
-                if is_timeout:
-                    logger.warning("Ollama timeout after %ds", timeout)
-                else:
-                    logger.warning("Ollama error: %s", exc)
-                # Only fall back to DeepSeek if an API key is configured
-                if not deepseek_key:
-                    raise RuntimeError(f"Ollama failed and no DeepSeek key configured: {exc}") from exc
-                try:
-                    resp = await client.post(
-                        f"{deepseek_url}/chat/completions",
-                        headers={"Authorization": f"Bearer {deepseek_key}"},
-                        json={"model": "deepseek-chat", "messages": [{"role": "user", "content": prompt}]},
-                        timeout=60.0,
-                    )
-                    resp.raise_for_status()
-                    response_text = resp.json()["choices"][0]["message"]["content"]
-                    llm_provider = "deepseek"
-                except Exception as ds_exc:
-                    raise RuntimeError(f"Both Ollama and DeepSeek failed. Ollama: {exc}; DeepSeek: {ds_exc}") from ds_exc
-
-        # --- validate LLM response against ScoreOutput schema ---
-        async def _retry_llm(fix_prompt: str) -> str:
-            """Re-call the same provider that produced the first response."""
-            if llm_provider in ("gemma4", "qwen2.5", "llama3.2") or llm_provider.startswith(("gemma", "qwen", "llama", "mistral")):
-                return await _call_gemma4(client, fix_prompt)
-            if llm_provider == "claude-p":
-                return await _call_claude_bridge(client, fix_prompt)
-            resp = await client.post(
-                f"{deepseek_url}/chat/completions",
-                headers={"Authorization": f"Bearer {deepseek_key}"},
-                json={
-                    "model": "deepseek-chat",
-                    "messages": [{"role": "user", "content": fix_prompt}],
-                },
-                timeout=60.0,
+        try:
+            response_text = await asyncio.wait_for(
+                _call_ollama(client, prompt),
+                timeout=timeout,
             )
-            resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"]
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError(
+                f"Ollama timeout after {timeout}s — check OLLAMA_URL / model availability"
+            ) from exc
+        except Exception as exc:
+            raise RuntimeError(f"Ollama call failed: {exc}") from exc
+
+        llm_provider = os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).split(":")[0]
+
+        async def _retry_llm(fix_prompt: str) -> str:
+            return await _call_ollama(client, fix_prompt)
 
         try:
             validated = await validate_llm_response(
@@ -256,7 +159,6 @@ async def score_and_decide(
             logger.warning("LLM response failed schema validation after retry")
             result = {"llm_provider": llm_provider, "response": response_text}
 
-    # --- persist llm_provider to DB ---
     if db_session is not None and run_id is not None:
         await _persist_provider(db_session, run_id, llm_provider)
 
@@ -268,13 +170,11 @@ async def score_and_decide_multipass(
     *,
     strategy: str = "small-cap",
 ) -> dict:
-    """Three-pass scoring: focused technicals → focused fundamentals/news → synthesis.
+    """Three-pass scoring: technicals → fundamentals/news → synthesis (parallel).
 
-    Passes 1 and 2 run in parallel. Pass 3 takes their structured output as input.
-    Each pass is ~120 tokens — well within 3b model capability.
     Enabled by SCORING_MODE=multipass env var.
     """
-    timeout = int(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
+    timeout = int(os.getenv("LLM_TIMEOUT_SECONDS", str(LLM_TIMEOUT_SECONDS)))
     fund  = raw_inputs.get("fundamentals") or {}
     tech  = raw_inputs.get("technicals")   or {}
     news  = raw_inputs.get("news")         or []
@@ -312,8 +212,8 @@ async def score_and_decide_multipass(
 
     async with httpx.AsyncClient() as client:
         r1_raw, r2_raw = await asyncio.gather(
-            asyncio.wait_for(_call_gemma4(client, pass1_prompt), timeout=timeout),
-            asyncio.wait_for(_call_gemma4(client, pass2_prompt), timeout=timeout),
+            asyncio.wait_for(_call_ollama(client, pass1_prompt), timeout=timeout),
+            asyncio.wait_for(_call_ollama(client, pass2_prompt), timeout=timeout),
         )
 
     def _extract(text: str) -> dict:
@@ -357,7 +257,7 @@ async def score_and_decide_multipass(
 
     async with httpx.AsyncClient() as client:
         p3_raw = await asyncio.wait_for(
-            _call_gemma4(client, pass3_prompt), timeout=timeout
+            _call_ollama(client, pass3_prompt), timeout=timeout
         )
 
     try:
