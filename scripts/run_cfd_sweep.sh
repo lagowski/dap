@@ -38,8 +38,16 @@ fi
 JOB_ID="${JOB_ID:-local-$(date +%s)}"
 MACHINE_NAME="${MACHINE_NAME:-$(hostname)}"
 OLLAMA_URL="http://localhost:11434"
-OLLAMA_MODEL="qwen2.5:7b"
 IMAGE="ghcr.io/dixter999/cfd-research:latest"
+
+# Auto-detect capability: GPU → 7b/600s, CPU-only → 3b/120s (fail fast)
+if nvidia-smi &>/dev/null; then
+    OLLAMA_MODEL="${OLLAMA_MODEL:-qwen2.5:7b}"
+    LLM_TIMEOUT_SECONDS="${LLM_TIMEOUT_SECONDS:-600}"
+else
+    OLLAMA_MODEL="${OLLAMA_MODEL:-qwen2.5:3b}"
+    LLM_TIMEOUT_SECONDS="${LLM_TIMEOUT_SECONDS:-120}"
+fi
 
 log() { echo "[$(date -u +%H:%M:%S)] [$MACHINE_NAME] $*"; }
 
@@ -49,8 +57,8 @@ log "CFD sweep starting: watchlist=$WATCHLIST job=$JOB_ID"
 log "Pulling latest cfd-research image..."
 docker pull "$IMAGE" 2>/dev/null || log "Pull failed — using cached image"
 
-# Warm up qwen2.5:7b (avoids 46s cold start on first real call)
-log "Warming up qwen2.5:7b..."
+# Warm up model (avoids cold start on first real call)
+log "Warming up $OLLAMA_MODEL..."
 curl -s "$OLLAMA_URL/api/generate" \
   -d "{\"model\":\"$OLLAMA_MODEL\",\"prompt\":\"hi\",\"stream\":false}" \
   > /dev/null 2>&1 && log "qwen warm" || log "Warm-up failed — continuing anyway"
