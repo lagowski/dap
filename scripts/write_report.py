@@ -101,12 +101,24 @@ def insert_research_run(
     """INSERT a row into cfd_research_runs with parameterised query."""
     database_url = os.getenv("DATABASE_URL", "")
 
+    # Extract price_at_decision from raw_inputs — already fetched during scoring
+    raw = data.get("raw_inputs", {}) or {}
+    price_at_decision = (
+        (raw.get("fundamentals") or {}).get("price")
+        or (raw.get("technicals") or {}).get("current_price")
+    )
+    if price_at_decision is not None:
+        try:
+            price_at_decision = float(price_at_decision)
+        except (TypeError, ValueError):
+            price_at_decision = None
+
     sql = (
         "INSERT INTO cfd_research_runs "
         "(symbol, run_date, strategy, score, decision, confidence, "
         "fundamentals, news_sentiment, sector_momentum, technicals, risk, "
-        "rationale, raw_inputs, report_md, dap_run_id, llm_provider) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        "rationale, raw_inputs, report_md, dap_run_id, llm_provider, price_at_decision) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
     )
 
     params = (
@@ -122,11 +134,12 @@ def insert_research_run(
         data.get("technicals"),
         data.get("risk"),
         data.get("rationale"),
-        __import__("json").dumps({k: v for k, v in data.get("raw_inputs", {}).items()
+        __import__("json").dumps({k: v for k, v in raw.items()
                                   if k not in ("rationale",)}, default=str),
         report_md,
         run_id,
         data.get("llm_provider") or None,
+        price_at_decision,
     )
 
     with psycopg.connect(database_url) as conn:
