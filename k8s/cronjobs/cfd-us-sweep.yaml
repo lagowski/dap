@@ -1,0 +1,38 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cfd-us-sweep
+  namespace: trading
+  labels:
+    app: cfd
+    sweep: us-daily
+spec:
+  schedule: "30 20 * * 1-5"   # Mon–Fri 20:30 UTC — US markets close (20:00 UTC)
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: cfd-research
+              image: ghcr.io/dixter999/cfd-research:latest
+              command: ["python", "/app/scripts/cfd_sweep_phase2_insert.py"]
+              args: ["us-daily"]
+              env:
+                - name: TARGET_WATCHLIST
+                  value: "us-daily"
+                - name: CONTABO_COUNT
+                  value: "4"   # dixter-pc primary + 3 Contabos fallback
+              envFrom:
+                - secretRef:
+                    name: cfd-research-env
+              resources:
+                requests:
+                  memory: "128Mi"
+                  cpu: "50m"
+                limits:
+                  memory: "256Mi"
+                  cpu: "100m"
+          imagePullSecrets:
+            - name: ghcr-pull-secret
