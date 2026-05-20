@@ -184,15 +184,21 @@ async def main(models: list[str]) -> None:
     os.environ.setdefault("DATABASE_URL", "postgresql://ai_model:q%23cCjmI5Tu3B@10.0.0.5:30432/ai_model")
     os.environ.setdefault("MT5_GATEWAY_URL", "http://10.0.0.1:8001")
 
+    use_reddit = os.getenv("WITH_REDDIT", "0") == "1"
+    if use_reddit:
+        from scripts.fetch_news_sentiment import fetch_news_sentiment
+
     symbols_data = {}
     for sym in TEST_SYMBOLS:
         try:
             fund = fetch_fundamentals(sym)
             tech = fetch_technicals(sym)
-            raw = {"fundamentals": fund, "technicals": tech, "news": [], "sentiment": {}, "sector": {}}
+            sentiment = fetch_news_sentiment(sym) if use_reddit else {}
+            raw = {"fundamentals": fund, "technicals": tech, "news": [], "sentiment": sentiment, "sector": {}}
             prompt = _build_prompt_toon(sym, "small-cap", raw)
             symbols_data[sym] = (prompt, raw)
-            print(f"  {sym}: {len(prompt)//4} tokens  EPS={fund.get('eps')}  RSI={round(tech.get('rsi_14',0),1) if tech.get('rsi_14') else 'null'}")
+            sent_info = f"  sentiment={sentiment.get('score','—')} ({sentiment.get('articles',0)} articles)" if use_reddit else ""
+            print(f"  {sym}: {len(prompt)//4} tokens  EPS={fund.get('eps')}  RSI={round(tech.get('rsi_14',0),1) if tech.get('rsi_14') else 'null'}{sent_info}")
         except Exception as e:
             print(f"  {sym}: fetch failed — {e}")
 

@@ -271,6 +271,7 @@ FUNDAMENTALS (base 0.50):
   profit_margin>20% +0.10  profit_margin>10% +0.05  profit_margin<0% -0.20
 NEWS SENTIMENT (base 0.40):
   3+ positive headlines +0.20  1-2 positive +0.10  0 headlines = 0.40  negative -0.20
+  Reddit articles>10 +0.10 (high retail attention)  articles 3-10 +0.05  articles=0 = neutral
 Clamp all scores to [0.0, 1.0] after adjustments."""
 
     return (
