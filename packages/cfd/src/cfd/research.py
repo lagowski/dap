@@ -60,10 +60,15 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
     if not raw_inputs:
         raise RuntimeError(f"All fetches failed for {symbol}")
 
-    # 2. Build prompt — TOON encoding (~65% fewer tokens than JSON indent=2)
-    use_toon = os.getenv("PROMPT_FORMAT", "toon").lower() == "toon"
-    prompt = _build_prompt_toon(symbol, strategy, raw_inputs) if use_toon else _build_prompt(symbol, strategy, raw_inputs)
-    score_result = await score_and_decide(prompt, strategy=strategy)
+    # 2. Score — multipass (3 focused calls) or single-pass TOON/JSON
+    scoring_mode = os.getenv("SCORING_MODE", "toon").lower()
+    if scoring_mode == "multipass":
+        from scripts.score_and_decide import score_and_decide_multipass
+        score_result = await score_and_decide_multipass(raw_inputs, strategy=strategy)
+    else:
+        use_toon = scoring_mode != "json"
+        prompt = _build_prompt_toon(symbol, strategy, raw_inputs) if use_toon else _build_prompt(symbol, strategy, raw_inputs)
+        score_result = await score_and_decide(prompt, strategy=strategy)
 
     # 3. Extract scores — use validated ScoreOutput when available
     validated = score_result.get("validated")

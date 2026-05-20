@@ -203,6 +203,36 @@ async def main(models: list[str]) -> None:
         print(f"\n--- {model} ---")
         all_results[model] = await benchmark_model(model, symbols_data)
 
+    # Also test multipass if SCORING_MODE=multipass requested
+    if "multipass" in models:
+        models = [m for m in models if m != "multipass"]
+        print(f"\n--- multipass (qwen2.5:3b, 3 calls) ---")
+        os.environ["OLLAMA_MODEL"] = "qwen2.5:3b"
+        from scripts.score_and_decide import score_and_decide_multipass
+        mp_results = {}
+        for sym, (_, raw) in symbols_data.items():
+            print(f"  [multipass] {sym}...", end="", flush=True)
+            t0 = time.perf_counter()
+            try:
+                result = await score_and_decide_multipass(raw, strategy="small-cap")
+                elapsed = time.perf_counter() - t0
+                validated = result.get("validated")
+                scores = score_response(sym, result.get("response", ""), raw)
+                if validated:
+                    scores["composite_score"] = round(float(validated.score), 3)
+                    scores["valid_json"] = 1
+                    scores["rationale"] = validated.rationale
+                scores["elapsed"] = round(elapsed, 1)
+                print(f" {elapsed:.1f}s  JSON={'✓' if scores['valid_json'] else '✗'}  "
+                      f"score={scores['composite_score']}  {scores['rationale'][:60]}")
+            except Exception as e:
+                scores = {"valid_json": 0, "cites_numbers": 0, "cap_compliant": 1,
+                          "decision_coherent": 0, "composite_score": None,
+                          "raw_decision": "ERR", "rationale": str(e)[:60], "elapsed": 0}
+                print(f" ERROR: {e}")
+            mp_results[sym] = scores
+        all_results["multipass"] = mp_results
+
     print_summary(all_results)
 
 

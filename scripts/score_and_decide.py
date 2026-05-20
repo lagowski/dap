@@ -261,6 +261,128 @@ async def score_and_decide(
     return result
 
 
+async def score_and_decide_multipass(
+    raw_inputs: dict,
+    *,
+    strategy: str = "small-cap",
+) -> dict:
+    """Three-pass scoring: focused technicals → focused fundamentals/news → synthesis.
+
+    Passes 1 and 2 run in parallel. Pass 3 takes their structured output as input.
+    Each pass is ~120 tokens — well within 3b model capability.
+    Enabled by SCORING_MODE=multipass env var.
+    """
+    timeout = int(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
+    fund  = raw_inputs.get("fundamentals") or {}
+    tech  = raw_inputs.get("technicals")   or {}
+    news  = raw_inputs.get("news")         or []
+    sect  = raw_inputs.get("sector")       or {}
+
+    headlines = "; ".join(n.get("headline", "") for n in news[:3]) or "none"
+    etf_ret = sect.get("etf_return_30d")
+    sector_name = fund.get("sector", "unknown")
+
+    pass1_prompt = (
+        f"Analyze TECHNICALS only for CFD scoring (0.0-1.0 scale).\n"
+        f"RSI={tech.get('rsi_14', 'null'):.1f}  " if tech.get('rsi_14') else "RSI=null  "
+        f"pct_60d={tech.get('pct_change_60d', 'null')}%  "
+        f"vs_50sma={tech.get('price_vs_50sma', 'null')}%  "
+        f"vs_200sma={tech.get('price_vs_200sma', 'null')}%\n"
+        "Rubric: RSI<30 → strong buy signal (+0.25), RSI>70 → overbought (-0.25), "
+        "pct_60d>+15% → momentum (+0.10), vs_50sma>+5% → uptrend (+0.10).\n"
+        'Output ONLY: {"technicals": float, "signal": "bearish/neutral/bullish", '
+        '"rationale": "1 sentence citing RSI and trend numbers"}'
+    )
+
+    pe   = fund.get("pe_ratio")
+    eps  = fund.get("eps")
+    rev  = fund.get("revenue_growth_yoy")
+    marg = fund.get("profit_margin")
+    pass2_prompt = (
+        f"Analyze FUNDAMENTALS and NEWS only for CFD scoring (0.0-1.0 scale).\n"
+        f"EPS={eps}  PE={pe}  revenue_growth={rev}  profit_margin={marg}\n"
+        f"News headlines: {headlines}\n"
+        "Rubric: PE<15 +0.20, PE>100 -0.30; revenue>+20% +0.15; "
+        "profit_margin>20% +0.10; 3+ positive headlines +0.20.\n"
+        'Output ONLY: {"fundamentals": float, "news_sentiment": float, '
+        '"rationale": "1 sentence citing EPS/PE and news"}'
+    )
+
+    async with httpx.AsyncClient() as client:
+        r1_raw, r2_raw = await asyncio.gather(
+            asyncio.wait_for(_call_gemma4(client, pass1_prompt), timeout=timeout),
+            asyncio.wait_for(_call_gemma4(client, pass2_prompt), timeout=timeout),
+        )
+
+    def _extract(text: str) -> dict:
+        import re as _re, json as _json
+        stripped = _re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=_re.MULTILINE)
+        m = _re.search(r"\{.*\}", stripped, _re.DOTALL)
+        if m:
+            try:
+                return _json.loads(m.group(0))
+            except Exception:
+                pass
+        return {}
+
+    p1 = _extract(r1_raw)
+    p2 = _extract(r2_raw)
+
+    tech_score  = max(0.0, min(1.0, float(p1.get("technicals",  0.5))))
+    fund_score  = max(0.0, min(1.0, float(p2.get("fundamentals", 0.5))))
+    news_score  = max(0.0, min(1.0, float(p2.get("news_sentiment", 0.4))))
+    tech_signal = p1.get("signal", "neutral")
+    tech_rat    = p1.get("rationale", "")
+    fund_rat    = p2.get("rationale", "")
+
+    sector_score = 0.5
+    if etf_ret is not None:
+        sector_score = 0.5 + min(0.3, max(-0.3, float(etf_ret) * 3))
+
+    threshold = 0.70 if strategy == "large-cap" else 0.65
+    pass3_prompt = (
+        f"Synthesize CFD research into final JSON score.\n"
+        f"technicals={tech_score:.2f} ({tech_signal}: {tech_rat})\n"
+        f"fundamentals={fund_score:.2f}  news_sentiment={news_score:.2f} ({fund_rat})\n"
+        f"sector={sector_name}  sector_score={sector_score:.2f}  strategy={strategy}\n"
+        f"Weights: fund×0.30 + news×0.20 + sector×0.20 + tech×0.20 + risk×0.10. BUY≥{threshold}.\n"
+        "In rationale cite the specific scores and key reasons from above.\n"
+        'Return ONLY JSON: {"fundamentals":0.0,"news_sentiment":0.0,'
+        '"sector_momentum":0.0,"technicals":0.0,"risk":0.5,'
+        '"decision":"BUY or PASS or HOLD","rationale":"2-3 sentences",'
+        '"key_risks":["r1"],"key_catalysts":["c1"]}'
+    )
+
+    async with httpx.AsyncClient() as client:
+        p3_raw = await asyncio.wait_for(
+            _call_gemma4(client, pass3_prompt), timeout=timeout
+        )
+
+    try:
+        validated = await validate_llm_response(p3_raw)
+    except ScoreValidationError:
+        logger.warning("multipass: synthesis failed schema validation — using aggregated scores")
+        # Build a valid ScoreOutput from the individual pass scores
+        from cfd.score_output import ScoreOutput
+        validated = ScoreOutput(
+            fundamentals=fund_score,
+            news_sentiment=news_score,
+            sector_momentum=sector_score,
+            technicals=tech_score,
+            risk=0.5,
+            decision="BUY" if (fund_score*0.30+news_score*0.20+sector_score*0.20+tech_score*0.20+0.05) >= threshold else "PASS",
+            rationale=f"Tech: {tech_rat} Fund: {fund_rat}",
+            key_risks=[],
+            key_catalysts=[],
+        )
+
+    return {
+        "llm_provider": OLLAMA_MODEL.split(":")[0] + "-multipass",
+        "response": p3_raw,
+        "validated": validated,
+    }
+
+
 async def _persist_provider(
     session: AsyncSession, run_id: int, llm_provider: str
 ) -> None:
