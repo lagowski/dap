@@ -23,7 +23,7 @@ spec:
                 - name: TARGET_WATCHLIST
                   value: "us-daily"
                 - name: CONTABO_COUNT
-                  value: "4"   # dixter-pc primary + 3 Contabos fallback
+                  value: "1"   # dixter-pc only — full 812 symbols, ~30 min
               envFrom:
                 - secretRef:
                     name: cfd-research-env

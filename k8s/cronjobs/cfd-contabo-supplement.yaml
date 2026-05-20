@@ -1,0 +1,41 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cfd-contabo-supplement
+  namespace: trading
+  labels:
+    app: cfd
+    sweep: contabo-supplement
+spec:
+  schedule: "0 */3 * * 1-5"   # Every 3 hours Mon–Fri (00:00, 03:00, 06:00, 09:00, 12:00...)
+  concurrencyPolicy: Forbid
+  suspend: true                 # OFF by default — enable manually when Contabos have spare capacity
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: cfd-research
+              image: ghcr.io/dixter999/cfd-research:latest
+              command: ["python", "/app/scripts/cfd_sweep_phase2_insert.py"]
+              args: ["all-cfd"]
+              env:
+                - name: TARGET_WATCHLIST
+                  value: "all-cfd"
+                - name: CONTABO_COUNT
+                  value: "3"   # 3 Contabos × ~15 symbols each = 45 symbols/run
+                - name: CONTABO_SLICE_SIZE
+                  value: "15"  # small slices — Contabos are training machines first
+              envFrom:
+                - secretRef:
+                    name: cfd-research-env
+              resources:
+                requests:
+                  memory: "64Mi"
+                  cpu: "25m"
+                limits:
+                  memory: "128Mi"
+                  cpu: "50m"
+          imagePullSecrets:
+            - name: ghcr-pull-secret

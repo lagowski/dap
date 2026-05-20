@@ -1,8 +1,11 @@
-"""cfd_sweep_phase2.py — Phase 2 entry point: INSERT jobs into training_jobs.
+"""cfd_sweep_phase2_insert.py — INSERT cfd_sweep jobs into training_jobs.
 
-Replaces the direct `python -m cfd.sweep` CronJob.
-Instead of running the sweep itself, inserts a cfd_sweep row into training_jobs
-so the Orchestrator dispatches it to an available Contabo (qwen2.5:7b).
+Inserts one or more cfd_sweep rows so the Orchestrator dispatches them to
+available machines (dixter-pc primary, Contabos as fallback).
+
+CONTABO_COUNT=1  → 1 job, full watchlist → dixter-pc handles everything
+CONTABO_COUNT>=2 → N sliced jobs, CONTABO_SLICE_SIZE symbols each
+                   Use small slices (10-15) when Contabos are training machines first.
 
 Requires: training_jobs.workload_type column (Phase 2 schema migration).
 Falls back to direct sweep if column not yet added (graceful degradation).
@@ -31,7 +34,8 @@ CONTABO_MACHINES = [
 ]
 # When >= 3 Contabo machines are available, split the watchlist into 3 slices
 # so each machine handles ~30 symbols in parallel.
-CONTABO_COUNT = int(os.getenv("CONTABO_COUNT", "1"))
+CONTABO_COUNT      = int(os.getenv("CONTABO_COUNT", "1"))
+CONTABO_SLICE_SIZE = int(os.getenv("CONTABO_SLICE_SIZE", "30"))  # symbols per Contabo
 
 
 def workload_type_exists(conn: psycopg.Connection) -> bool:
@@ -107,16 +111,16 @@ def insert_cfd_job(
 
 
 def _sliced_watchlist_names(base_watchlist: str) -> list[tuple[str, int, int]]:
-    """Return three (slice_name, start, end) tuples for parallel Contabo dispatch.
+    """Return (slice_name, start, end) tuples for parallel Contabo dispatch.
 
-    Slices are named ``<watchlist>_0_30`` etc.  run_cfd_sweep.sh parses the
-    ``_N_M`` suffix; the explicit start/end are also written into metadata so
-    the Orchestrator can pass them without re-parsing the name.
+    Slice size is controlled by CONTABO_SLICE_SIZE (default 30, set to 15 for
+    supplement runs where Contabos are training machines first).
+    run_cfd_sweep.sh parses the _N_M suffix for --slice-start/--slice-end.
     """
+    size = CONTABO_SLICE_SIZE
     return [
-        (f"{base_watchlist}_0_30",   0,  30),
-        (f"{base_watchlist}_30_60", 30,  60),
-        (f"{base_watchlist}_60_90", 60,  90),
+        (f"{base_watchlist}_{i*size}_{(i+1)*size}", i*size, (i+1)*size)
+        for i in range(CONTABO_COUNT)
     ]
 
 
@@ -139,16 +143,16 @@ def main() -> None:
             fallback_direct_sweep(watchlist)
             return  # unreachable — fallback exits
 
-        if CONTABO_COUNT >= 3:
-            # Insert 3 sliced jobs so each Contabo handles ~30 symbols in parallel
+        if CONTABO_COUNT >= 2:
+            # Insert N sliced jobs — each machine gets CONTABO_SLICE_SIZE symbols
             job_ids = []
             for name, start, end in _sliced_watchlist_names(watchlist):
                 job_id = insert_cfd_job(conn, name, slice_start=start, slice_end=end)
                 job_ids.append(job_id)
             logger.info(
                 "Inserted %d sliced cfd_sweep jobs (ids=%s) for watchlist='%s' "
-                "— CONTABO_COUNT=%d; Orchestrator will dispatch in parallel",
-                len(job_ids), job_ids, watchlist, CONTABO_COUNT,
+                "— CONTABO_COUNT=%d SLICE_SIZE=%d; Orchestrator will dispatch in parallel",
+                len(job_ids), job_ids, watchlist, CONTABO_COUNT, CONTABO_SLICE_SIZE,
             )
         else:
             job_id = insert_cfd_job(conn, watchlist)
