@@ -1,7 +1,7 @@
 """benchmark_model_quality.py — Compare model reasoning quality vs Claude gold standard.
 
 Tests each model on 3 real symbols with varying data coverage:
-  - AAPL: full data, large-cap mismatch warning
+  - AMD:  full data, large-cap
   - SOFI: small-cap, negative EPS (cap rule triggers)
   - NWE:  utility, limited news, moderate fundamentals
 
@@ -11,14 +11,32 @@ Scores each response on:
   3. Cap compliance (fundamentals score <= cap when triggered)
   4. Decision coherence (score and decision agree)
 
+Prompt formats (--prompt-format):
+  toon          P1 — compact TOON notation, ~300 tokens
+  toon_rubric   P2 — TOON + explicit scoring anchors (default)
+  json          P3 — json.dumps(raw_inputs, indent=2), ~865 tokens
+  multipass     P4 — 3 separate focused calls
+  prose         P5 — natural language paragraph
+
+Context enrichment (--context):
+  current       C1 — fund+tech+news (baseline)
+  earnings      C2 — + earnings calendar
+  reddit        C3 — + Reddit sentiment score
+  analyst       C4 — + analyst upgrades (Finviz)
+  macro         C5 — + macro context (Fed/CPI dates)
+
 Usage:
   python scripts/benchmark_model_quality.py
   python scripts/benchmark_model_quality.py --models qwen2.5:3b,mistral:7b
+  python scripts/benchmark_model_quality.py --prompt-format toon_rubric --context reddit
+  python scripts/benchmark_model_quality.py --output results.json
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
+import io
 import json
 import os
 import re
@@ -141,6 +159,51 @@ def score_response(symbol: str, raw_text: str, data: dict) -> dict:
     return result
 
 
+def format_results_csv(all_results: dict, prompt_format: str, context: str) -> str:
+    """Format results as CSV string."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "model", "prompt_format", "context", "symbol",
+        "valid_json", "cites_numbers", "cap_compliant", "decision_coherent",
+        "composite_score", "raw_decision", "elapsed_s", "quality",
+    ])
+    for model, sym_results in sorted(all_results.items()):
+        for sym, r in sorted(sym_results.items()):
+            vj, cn, cap, coh = r["valid_json"], r["cites_numbers"], r["cap_compliant"], r["decision_coherent"]
+            quality = round((vj * 0.30 + cn * 0.35 + cap * 0.15 + coh * 0.20) * 10, 1)
+            writer.writerow([
+                model, prompt_format, context, sym,
+                r["valid_json"], r["cites_numbers"], r["cap_compliant"], r["decision_coherent"],
+                r["composite_score"], r["raw_decision"], r["elapsed"], quality,
+            ])
+    return buf.getvalue()
+
+
+def format_results_json(all_results: dict, prompt_format: str, context: str) -> str:
+    """Format results as JSON string."""
+    rows = []
+    for model, sym_results in sorted(all_results.items()):
+        for sym, r in sorted(sym_results.items()):
+            vj, cn, cap, coh = r["valid_json"], r["cites_numbers"], r["cap_compliant"], r["decision_coherent"]
+            quality = round((vj * 0.30 + cn * 0.35 + cap * 0.15 + coh * 0.20) * 10, 1)
+            rows.append({
+                "model": model,
+                "prompt_format": prompt_format,
+                "context": context,
+                "symbol": sym,
+                "valid_json": vj,
+                "cites_numbers": cn,
+                "cap_compliant": cap,
+                "decision_coherent": coh,
+                "composite_score": r["composite_score"],
+                "raw_decision": r["raw_decision"],
+                "elapsed_s": r["elapsed"],
+                "quality": quality,
+            })
+    return json.dumps(rows, indent=2)
+
+
 async def benchmark_model(model: str, symbols_data: dict) -> dict:
     results = {}
     for symbol, (prompt, raw_inputs) in symbols_data.items():
@@ -179,12 +242,18 @@ def print_summary(all_results: dict) -> None:
     print("Quality = valid_json×0.30 + cites_numbers×0.35 + cap_compliant×0.15 + coherent×0.20")
 
 
-async def main(models: list[str]) -> None:
-    print("Fetching symbol data...")
+async def main(
+    models: list[str],
+    *,
+    prompt_format: str = "toon_rubric",
+    context: str = "current",
+    output: str | None = None,
+) -> None:
+    print(f"Fetching symbol data... (prompt_format={prompt_format}, context={context})")
     os.environ.setdefault("DATABASE_URL", "postgresql://ai_model:q%23cCjmI5Tu3B@10.0.0.5:30432/ai_model")
     os.environ.setdefault("MT5_GATEWAY_URL", "http://10.0.0.1:8001")
 
-    use_reddit = os.getenv("WITH_REDDIT", "0") == "1"
+    use_reddit = context in ("reddit",) or os.getenv("WITH_REDDIT", "0") == "1"
     if use_reddit:
         from scripts.fetch_news_sentiment import fetch_news_sentiment
 
@@ -195,7 +264,9 @@ async def main(models: list[str]) -> None:
             tech = fetch_technicals(sym)
             sentiment = fetch_news_sentiment(sym) if use_reddit else {}
             raw = {"fundamentals": fund, "technicals": tech, "news": [], "sentiment": sentiment, "sector": {}}
-            prompt = _build_prompt_toon(sym, "small-cap", raw)
+            prompt = _build_prompt_toon(sym, "small-cap", raw,
+                                        prompt_format=prompt_format,
+                                        context_enrichment=context)
             symbols_data[sym] = (prompt, raw)
             sent_info = f"  sentiment={sentiment.get('score','—')} ({sentiment.get('articles',0)} articles)" if use_reddit else ""
             print(f"  {sym}: {len(prompt)//4} tokens  EPS={fund.get('eps')}  RSI={round(tech.get('rsi_14',0),1) if tech.get('rsi_14') else 'null'}{sent_info}")
@@ -246,10 +317,37 @@ async def main(models: list[str]) -> None:
 
     print_summary(all_results)
 
+    # Structured output
+    if output:
+        if output.endswith(".json"):
+            content = format_results_json(all_results, prompt_format, context)
+        else:
+            content = format_results_csv(all_results, prompt_format, context)
+        with open(output, "w") as f:
+            f.write(content)
+        print(f"\nResults written to {output}")
+
+
+VALID_PROMPT_FORMATS = ("toon", "toon_rubric", "json", "multipass", "prose")
+VALID_CONTEXTS = ("current", "earnings", "reddit", "analyst", "macro")
+
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Benchmark model scoring quality")
     parser.add_argument("--models", default=",".join(DEFAULT_MODELS),
                         help="Comma-separated model list")
+    parser.add_argument("--prompt-format", default="toon_rubric",
+                        choices=VALID_PROMPT_FORMATS,
+                        help="Prompt format variant (P1-P5)")
+    parser.add_argument("--context", default="current",
+                        choices=VALID_CONTEXTS,
+                        help="Context enrichment level (C1-C5)")
+    parser.add_argument("--output", default=None,
+                        help="Output file path (.json or .csv)")
     args = parser.parse_args()
-    asyncio.run(main(args.models.split(",")))
+    asyncio.run(main(
+        args.models.split(","),
+        prompt_format=args.prompt_format,
+        context=args.context,
+        output=args.output,
+    ))

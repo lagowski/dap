@@ -79,7 +79,9 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
         score_result = await score_and_decide_multipass(raw_inputs, strategy=strategy)
     else:
         use_toon = scoring_mode != "json"
-        prompt = _build_prompt_toon(symbol, strategy, raw_inputs) if use_toon else _build_prompt(symbol, strategy, raw_inputs)
+        pf = os.getenv("PROMPT_FORMAT", "toon_rubric") if use_toon else "json"
+        ce = os.getenv("CONTEXT_ENRICHMENT", "current")
+        prompt = _build_prompt_toon(symbol, strategy, raw_inputs, prompt_format=pf, context_enrichment=ce) if use_toon else _build_prompt(symbol, strategy, raw_inputs)
         score_result = await score_and_decide(prompt, strategy=strategy)
 
     # 3. Extract scores — use validated ScoreOutput when available
@@ -223,17 +225,56 @@ def _fundamentals_cap(fund_score: float, fund_data: dict) -> float:
     return round(min(fund_score, cap), 4)
 
 
-def _build_prompt_toon(symbol: str, strategy: str, raw_inputs: dict) -> str:
-    """TOON-encoded variant of _build_prompt — same semantics, fewer tokens.
+def _build_prompt_toon(
+    symbol: str,
+    strategy: str,
+    raw_inputs: dict,
+    *,
+    prompt_format: str = "toon_rubric",
+    context_enrichment: str = "current",
+) -> str:
+    """Build scoring prompt in the requested format variant.
 
-    Replaces json.dumps(raw_inputs, indent=2) with TOON encoding:
-    YAML-style scalars + CSV-style tables for uniform arrays.
-    Typically 40-60% fewer tokens than the JSON variant.
+    Args:
+        prompt_format: One of "toon", "toon_rubric" (default), "json",
+            "multipass", "prose".  Maps to experiment IDs P1–P5.
+        context_enrichment: One of "current" (C1), "earnings" (C2),
+            "reddit" (C3), "analyst" (C4), "macro" (C5).  Controls
+            which optional data dimensions are included in the prompt.
     """
     from cfd.prompt_toon import encode_raw_inputs  # local import avoids circular
 
+    # --- context enrichment filtering (C1–C5) --------------------------------
+    # Start from a copy so callers aren't affected.
+    ri = dict(raw_inputs)
+    if context_enrichment == "current":
+        # C1: baseline — strip optional enrichments if present
+        ri.pop("analyst_actions", None)
+        ri.pop("macro_context", None)
+    elif context_enrichment == "earnings":
+        # C2: + earnings calendar (kept in macro_context)
+        ri.pop("analyst_actions", None)
+    elif context_enrichment == "reddit":
+        # C3: + reddit sentiment (already in sentiment key) — strip others
+        ri.pop("analyst_actions", None)
+        ri.pop("macro_context", None)
+    elif context_enrichment == "analyst":
+        # C4: + analyst upgrades
+        ri.pop("macro_context", None)
+    elif context_enrichment == "macro":
+        # C5: + macro context — keep everything
+        pass
+
+    # --- dispatch on prompt_format --------------------------------------------
+    if prompt_format == "json":
+        return _build_prompt(symbol, strategy, ri)
+
+    if prompt_format == "prose":
+        return _build_prompt_prose(symbol, strategy, ri)
+
+    # toon or toon_rubric — fall through to existing TOON logic
     threshold = 0.70 if strategy == "large-cap" else 0.65
-    fund = raw_inputs.get("fundamentals") or {}
+    fund = ri.get("fundamentals") or {}
     market_cap = fund.get("market_cap") or 0
 
     strategy_note = ""
@@ -250,28 +291,32 @@ def _build_prompt_toon(symbol: str, strategy: str, raw_inputs: dict) -> str:
     fcf           = fund.get("free_cash_flow")
     debt_equity   = fund.get("debt_equity")
 
-    rubric_lines = []
-    if eps is not None and eps < 0:
-        rubric_lines.append(f"• EPS negative ({eps:.2f}) → fundamentals ≤ 0.35")
-    if profit_margin is not None and profit_margin < 0:
-        rubric_lines.append(f"• Profit margin negative ({profit_margin:.1%}) → fundamentals ≤ 0.40")
-    if rev_growth is not None and rev_growth < -0.10:
-        cap = 0.35 if rev_growth < -0.20 else 0.50
-        rubric_lines.append(f"• Revenue declined {rev_growth:.1%} → fundamentals ≤ {cap}")
-    if fcf is not None and fcf < 0 and (eps is None or eps < 0):
-        rubric_lines.append("• Negative FCF + no positive EPS → fundamentals ≤ 0.30")
-    if eps is None:
-        rubric_lines.append("• EPS unavailable → fundamentals ≤ 0.55")
-    if debt_equity is not None and debt_equity > 200 and (eps is None or eps <= 0):
-        rubric_lines.append(f"• D/E={debt_equity:.0f}% no earnings → fundamentals ≤ 0.40")
+    # P1 (toon) omits rubric lines and scoring rubric; P2 (toon_rubric) includes them
+    rubric_lines: list[str] = []
+    if prompt_format == "toon_rubric":
+        if eps is not None and eps < 0:
+            rubric_lines.append(f"• EPS negative ({eps:.2f}) → fundamentals ≤ 0.35")
+        if profit_margin is not None and profit_margin < 0:
+            rubric_lines.append(f"• Profit margin negative ({profit_margin:.1%}) → fundamentals ≤ 0.40")
+        if rev_growth is not None and rev_growth < -0.10:
+            cap = 0.35 if rev_growth < -0.20 else 0.50
+            rubric_lines.append(f"• Revenue declined {rev_growth:.1%} → fundamentals ≤ {cap}")
+        if fcf is not None and fcf < 0 and (eps is None or eps < 0):
+            rubric_lines.append("• Negative FCF + no positive EPS → fundamentals ≤ 0.30")
+        if eps is None:
+            rubric_lines.append("• EPS unavailable → fundamentals ≤ 0.55")
+        if debt_equity is not None and debt_equity > 200 and (eps is None or eps <= 0):
+            rubric_lines.append(f"• D/E={debt_equity:.0f}% no earnings → fundamentals ≤ 0.40")
 
     fundamentals_rules = ""
     if rubric_lines:
         fundamentals_rules = "\n⚠️ CAPS (mandatory):\n" + "\n".join(rubric_lines) + "\n"
 
-    toon_data = encode_raw_inputs(raw_inputs)
+    toon_data = encode_raw_inputs(ri)
 
-    scoring_rubric = """
+    scoring_rubric = ""
+    if prompt_format == "toon_rubric":
+        scoring_rubric = """
 Domain context (use to calibrate scores):
   PE<15=cheap  PE 15-30=fair  PE 30-60=premium(ok if growth>20%)  PE>80=expensive  PE>150=extreme
   Tech/AI PE up to 150 acceptable if revenue_growth>30% (PEG=PE/growth<1.5 = undervalued)
@@ -303,6 +348,46 @@ Clamp all scores to [0.0, 1.0] after adjustments."""
         f"{scoring_rubric}\n"
         f"Data:\n{toon_data}\n"
         "In your rationale cite specific numbers from the data above (e.g. RSI, EPS, PE, revenue growth, price change).\n"
+        "Return ONLY JSON:\n"
+        '{"fundamentals":0.0,"news_sentiment":0.0,"sector_momentum":0.0,'
+        '"technicals":0.0,"risk":0.0,'
+        '"decision":"BUY or PASS or HOLD","rationale":"2-3 sentences citing specific data values",'
+        '"key_risks":["r1"],"key_catalysts":["c1"]}'
+    )
+
+
+def _build_prompt_prose(symbol: str, strategy: str, raw_inputs: dict) -> str:
+    """P5 — prose summary format: converts data into a natural language paragraph."""
+    fund = raw_inputs.get("fundamentals") or {}
+    tech = raw_inputs.get("technicals") or {}
+    news = raw_inputs.get("news") or []
+    sentiment = raw_inputs.get("sentiment") or {}
+    sector = raw_inputs.get("sector") or {}
+
+    threshold = 0.70 if strategy == "large-cap" else 0.65
+
+    headlines = "; ".join(n.get("headline", "") for n in news[:5]) or "no recent headlines"
+
+    paragraph = (
+        f"{symbol} is evaluated under a {strategy} CFD strategy. "
+        f"Fundamentals: EPS is {fund.get('eps', 'unknown')}, "
+        f"PE ratio is {fund.get('pe_ratio', 'unknown')}, "
+        f"revenue growth YoY is {fund.get('revenue_growth_yoy', 'unknown')}, "
+        f"and profit margin is {fund.get('profit_margin', 'unknown')}. "
+        f"Technicals: RSI(14) is {tech.get('rsi_14', 'unknown')}, "
+        f"60-day price change is {tech.get('pct_change_60d', 'unknown')}%, "
+        f"price vs 50-day SMA is {tech.get('price_vs_50sma', 'unknown')}%. "
+        f"News: {headlines}. "
+        f"Sector ETF 30d return: {sector.get('etf_return_30d', 'unknown')}. "
+        f"Sentiment score: {sentiment.get('score', 'unknown')}."
+    )
+
+    return (
+        f"Score {symbol} ({strategy}) for CFD trading. "
+        f"Weights: fundamentals×0.30 + news_sentiment×0.20 + sector_momentum×0.20 "
+        f"+ technicals×0.20 + risk×0.10. BUY threshold≥{threshold}.\n\n"
+        f"{paragraph}\n\n"
+        "Cite specific numbers in your rationale.\n"
         "Return ONLY JSON:\n"
         '{"fundamentals":0.0,"news_sentiment":0.0,"sector_momentum":0.0,'
         '"technicals":0.0,"risk":0.0,'
