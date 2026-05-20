@@ -28,11 +28,15 @@ logger = logging.getLogger(__name__)
 DATABASE_URL     = os.getenv("DATABASE_URL", "")
 TELEGRAM_TOKEN   = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+_TELEGRAM_ENABLED = False  # set to True only when --telegram flag is passed
 
 
 def send_telegram(text: str) -> None:
+    if not _TELEGRAM_ENABLED:
+        logger.info("Dry run — pass --telegram to send alerts. Would have sent: %s", text[:80])
+        return
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        logger.warning("Telegram not configured — would have sent: %s", text)
+        logger.warning("Telegram not configured")
         return
     try:
         with httpx.Client(timeout=15.0) as client:
@@ -132,9 +136,18 @@ def check_eod(conn: psycopg.Connection) -> None:
 
 
 if __name__ == "__main__":
-    eod = "--eod" in sys.argv
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--eod", action="store_true")
+    parser.add_argument("--telegram", action="store_true",
+                        help="Send Telegram alerts (omit for dry-run / manual use)")
+    args = parser.parse_args()
+
+    if args.telegram:
+        _TELEGRAM_ENABLED = True  # noqa: PLW0603
+
     with psycopg.connect(DATABASE_URL) as conn:
-        if eod:
+        if args.eod:
             check_eod(conn)
         else:
             check(conn)

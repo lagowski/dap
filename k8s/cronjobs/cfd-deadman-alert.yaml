@@ -17,7 +17,7 @@ spec:
           containers:
             - name: cfd-research
               image: ghcr.io/dixter999/cfd-research:latest
-              args: ["python", "scripts/deadman_alert.py"]
+              command: ["python", "scripts/deadman_alert.py", "--telegram"]
               envFrom:
                 - secretRef:
                     name: cfd-research-env
