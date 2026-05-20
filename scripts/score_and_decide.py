@@ -116,10 +116,12 @@ LLM_TIMEOUT_SECONDS = int(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
 
 
 async def _call_gemma4(client: httpx.AsyncClient, prompt: str) -> str:
-    """Call Gemma4 via Ollama's generate endpoint."""
+    """Call Ollama's generate endpoint. Reads OLLAMA_URL/MODEL at call time."""
+    url   = os.getenv("OLLAMA_URL",   OLLAMA_URL)    # re-read: allows test overrides
+    model = os.getenv("OLLAMA_MODEL", OLLAMA_MODEL)  # re-read: allows test overrides
     resp = await client.post(
-        f"{OLLAMA_URL}/api/generate",
-        json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False},
+        f"{url}/api/generate",
+        json={"model": model, "prompt": prompt, "stream": False},
         timeout=None,
     )
     resp.raise_for_status()
@@ -199,7 +201,7 @@ async def score_and_decide(
                     _call_gemma4(client, prompt),
                     timeout=timeout,
                 )
-                llm_provider = OLLAMA_MODEL.split(":")[0]  # e.g. "qwen2.5" or "gemma4"
+                llm_provider = os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).split(":")[0]
             except (asyncio.TimeoutError, Exception) as exc:
                 is_timeout = isinstance(exc, asyncio.TimeoutError)
                 if is_timeout:
@@ -362,22 +364,21 @@ async def score_and_decide_multipass(
         validated = await validate_llm_response(p3_raw)
     except ScoreValidationError:
         logger.warning("multipass: synthesis failed schema validation — using aggregated scores")
-        # Build a valid ScoreOutput from the individual pass scores
-        from cfd.score_output import ScoreOutput
+        composite = fund_score*0.30 + news_score*0.20 + sector_score*0.20 + tech_score*0.20 + 0.5*0.10
         validated = ScoreOutput(
             fundamentals=fund_score,
             news_sentiment=news_score,
             sector_momentum=sector_score,
             technicals=tech_score,
             risk=0.5,
-            decision="BUY" if (fund_score*0.30+news_score*0.20+sector_score*0.20+tech_score*0.20+0.05) >= threshold else "PASS",
+            decision="BUY" if composite >= threshold else "PASS",
             rationale=f"Tech: {tech_rat} Fund: {fund_rat}",
             key_risks=[],
             key_catalysts=[],
         )
 
     return {
-        "llm_provider": OLLAMA_MODEL.split(":")[0] + "-multipass",
+        "llm_provider": os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).split(":")[0] + "-multipass",
         "response": p3_raw,
         "validated": validated,
     }

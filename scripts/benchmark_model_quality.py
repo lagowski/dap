@@ -199,13 +199,15 @@ async def main(models: list[str]) -> None:
     print(f"\nRunning quality benchmark across {len(models)} models × {len(symbols_data)} symbols\n")
 
     all_results = {}
-    for model in models:
+    run_multipass = "multipass" in models
+    ollama_models = [m for m in models if m != "multipass"]
+
+    for model in ollama_models:
         print(f"\n--- {model} ---")
         all_results[model] = await benchmark_model(model, symbols_data)
 
-    # Also test multipass if SCORING_MODE=multipass requested
-    if "multipass" in models:
-        models = [m for m in models if m != "multipass"]
+    # Also test multipass if requested
+    if run_multipass:
         print(f"\n--- multipass (qwen2.5:3b, 3 calls) ---")
         os.environ["OLLAMA_MODEL"] = "qwen2.5:3b"
         from scripts.score_and_decide import score_and_decide_multipass
@@ -219,7 +221,10 @@ async def main(models: list[str]) -> None:
                 validated = result.get("validated")
                 scores = score_response(sym, result.get("response", ""), raw)
                 if validated:
-                    scores["composite_score"] = round(float(validated.score), 3)
+                    composite = (validated.fundamentals*0.30 + validated.news_sentiment*0.20 +
+                                 validated.sector_momentum*0.20 + validated.technicals*0.20 +
+                                 validated.risk*0.10)
+                    scores["composite_score"] = round(composite, 3)
                     scores["valid_json"] = 1
                     scores["rationale"] = validated.rationale
                 scores["elapsed"] = round(elapsed, 1)
