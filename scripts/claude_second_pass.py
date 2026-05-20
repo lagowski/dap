@@ -189,7 +189,7 @@ def call_bridge(prompt: str) -> dict | None:
             prompt_escaped = prompt.replace("'", "'\\''")
             ssh_cmd = (
                 f"echo '{prompt_escaped}' | "
-                f"claude --dangerously-skip-permissions --allowedTools '' --max-turns 1"
+                f"claude --allowedTools '' --max-turns 1"
             )
             proc = subprocess.run(
                 ["ssh", "-p", str(port), user_host, ssh_cmd],
@@ -197,8 +197,7 @@ def call_bridge(prompt: str) -> dict | None:
             )
         else:
             proc = subprocess.run(
-                ["claude", "--dangerously-skip-permissions",
-                 "--allowedTools", "", "--max-turns", "1"],
+                ["claude", "--allowedTools", "", "--max-turns", "1"],
                 input=prompt,
                 capture_output=True, text=True, env=env, timeout=180,
             )

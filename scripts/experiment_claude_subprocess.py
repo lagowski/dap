@@ -73,7 +73,6 @@ def call_claude_mode_b(prompt: str, timeout: int = 120) -> tuple[str, float]:
     t0 = time.perf_counter()
     result = subprocess.run(
         ["claude",
-         "--dangerously-skip-permissions",
          "--allowedTools", "",
          "--max-turns", "1"],
         input=prompt,
@@ -96,7 +95,6 @@ def call_claude_mode_a(prompt: str, timeout: int = 120) -> tuple[str, float, flo
          "--print", "-",
          "--output-format", "stream-json",
          "--verbose",
-         "--dangerously-skip-permissions",
          "--allowedTools", "",
          "--max-turns", "1"],
         input=prompt,
@@ -113,13 +111,12 @@ def call_claude_mode_a(prompt: str, timeout: int = 120) -> tuple[str, float, flo
 # ── Mode B over SSH to dixter-pc ──────────────────────────────────────────────
 def call_claude_remote_mode_b(prompt: str, host: str = "192.168.1.100",
                                port: int = 2222, timeout: int = 180) -> tuple[str, float]:
-    """SSH to dixter-pc and run claude there (has --dangerously-skip-permissions)."""
+    """SSH to dixter-pc and run claude there (~2× faster than local)."""
     t0 = time.perf_counter()
-    # Escape prompt for shell
     prompt_escaped = prompt.replace("'", "'\\''")
     ssh_cmd = (
         f"echo '{prompt_escaped}' | "
-        f"claude --dangerously-skip-permissions --allowedTools '' --max-turns 1"
+        f"claude --allowedTools '' --max-turns 1"
     )
     result = subprocess.run(
         ["ssh", "-p", str(port), f"dixter@{host}", ssh_cmd],
