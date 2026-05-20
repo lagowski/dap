@@ -39,13 +39,21 @@ MAX_SYMBOLS      = int(os.getenv("CLAUDE_MAX_SYMBOLS", "5"))
 
 
 def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
-    """Return BUY decisions from the MOST RECENT sweep only, not yet analysed by Claude.
+    """Return top candidates from the MOST RECENT sweep for Claude second-pass review.
+
+    CLAUDE_REVIEW_MODE controls selection:
+      - 'buy_only' (default): only rows where decision='BUY' (original behaviour)
+      - 'top_n': top N rows by score regardless of decision label (issue #77)
+
+    CLAUDE_REVIEW_TOP_N: number of symbols to review in top_n mode (default 20).
 
     Uses the latest batch window (created_at > most_recent_run - 90 min) so stale
-    BUY rows from earlier sweeps today don't bleed into the analysis.
+    rows from earlier sweeps today don't bleed into the analysis.
     """
+    review_mode = os.getenv("CLAUDE_REVIEW_MODE", "buy_only").lower()
+    top_n       = int(os.getenv("CLAUDE_REVIEW_TOP_N", "20"))
+
     with conn.cursor() as cur:
-        # Find when the most recent sweep finished
         cur.execute(
             "SELECT MAX(created_at) FROM cfd_research_runs WHERE run_date = CURRENT_DATE"
         )
@@ -53,19 +61,35 @@ def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
         if not latest:
             return []
 
-        cur.execute(
-            """SELECT id, symbol, strategy, score,
-                      fundamentals, news_sentiment, sector_momentum, technicals, risk,
-                      rationale, raw_inputs
-               FROM cfd_research_runs
-               WHERE run_date = CURRENT_DATE
-                 AND decision = 'BUY'
-                 AND claude_decision IS NULL
-                 AND created_at >= %s - INTERVAL '90 minutes'
-               ORDER BY score DESC
-               LIMIT %s""",
-            (latest, MAX_SYMBOLS),
-        )
+        if review_mode == "top_n":
+            # Route top N by score to Claude — works even when no symbol reaches BUY threshold
+            cur.execute(
+                """SELECT id, symbol, strategy, score,
+                          fundamentals, news_sentiment, sector_momentum, technicals, risk,
+                          rationale, raw_inputs
+                   FROM cfd_research_runs
+                   WHERE run_date = CURRENT_DATE
+                     AND claude_decision IS NULL
+                     AND created_at >= %s - INTERVAL '90 minutes'
+                   ORDER BY score DESC
+                   LIMIT %s""",
+                (latest, min(top_n, MAX_SYMBOLS)),
+            )
+        else:
+            # Original: BUY-only mode
+            cur.execute(
+                """SELECT id, symbol, strategy, score,
+                          fundamentals, news_sentiment, sector_momentum, technicals, risk,
+                          rationale, raw_inputs
+                   FROM cfd_research_runs
+                   WHERE run_date = CURRENT_DATE
+                     AND decision = 'BUY'
+                     AND claude_decision IS NULL
+                     AND created_at >= %s - INTERVAL '90 minutes'
+                   ORDER BY score DESC
+                   LIMIT %s""",
+                (latest, MAX_SYMBOLS),
+            )
         cols = [d[0] for d in cur.description]
         return [dict(zip(cols, r)) for r in cur.fetchall()]
 
