@@ -140,20 +140,150 @@ def _encode_news(news: list) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _encode_analyst_actions(actions: list) -> str:
+    """Encode analyst upgrades/downgrades as CSV-style TOON section."""
+    if not actions:
+        return ""
+    lines = [f"analyst_actions[{len(actions)}]{{firm,action,rating,target}}:"]
+    for item in actions:
+        firm = str(item.get("firm", "?")).replace(",", ";")
+        action = str(item.get("action", "?"))
+        rating = str(item.get("rating", "?")).replace(",", ";")
+        target = str(item.get("price_target", "?"))
+        lines.append(f"  {firm},{action},{rating},{target}")
+    return "\n".join(lines) + "\n"
+
+
+def _encode_macro_context(events: list) -> str:
+    """Encode macro calendar events as CSV-style TOON section."""
+    if not events:
+        return ""
+    lines = [f"macro[{len(events)}]{{event,date,impact}}:"]
+    for item in events:
+        event = str(item.get("event", "?")).replace(",", ";")
+        date = str(item.get("date", "?"))
+        impact = str(item.get("impact", "low"))
+        lines.append(f"  {event},{date},{impact}")
+    return "\n".join(lines) + "\n"
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Token-budget allocation strategy
+# ---------------------------------------------------------------------------
+# Total budget: 500 tokens ≈ 2000 chars (chars/4 heuristic).
+#
+# Per-section char caps — each section is individually truncated to its cap
+# before assembly. If the assembled total still exceeds TOTAL_CHAR_BUDGET,
+# sections are *dropped entirely* in priority order (lowest priority first)
+# until the total fits. This ensures core data (fundamentals, technicals)
+# is never lost while variable enrichment sections degrade gracefully.
+#
+# Priority tiers (highest = kept longest):
+#   1. fundamentals, technicals  — core scoring inputs, never dropped
+#   2. sector, sentiment         — important context
+#   3. news                      — variable, trimmable
+#   4. analyst_actions           — useful but dispensable
+#   5. macro                     — lowest priority, dropped first
+
+TOTAL_CHAR_BUDGET = 2000
+
+# (char_cap, drop_priority) — lower priority number = dropped first
+_SECTION_LIMITS: dict[str, tuple[int, int]] = {
+    "fundamentals":    (400, 10),   # core — never dropped
+    "technicals":      (500, 10),   # core — never dropped
+    "sector":          (160, 8),
+    "sentiment":       (120, 8),
+    "news":            (320, 5),
+    "analyst_actions": (280, 3),
+    "macro":           (200, 1),    # dropped first when over budget
+}
+
+
+def _truncate_section(text: str, max_chars: int) -> str:
+    """Truncate a TOON section to fit within *max_chars*.
+
+    Keeps the header line and as many complete data lines as fit.
+    """
+    if len(text) <= max_chars:
+        return text
+    lines = text.split("\n")
+    result = lines[0] + "\n"
+    for line in lines[1:]:
+        candidate = result + line + "\n"
+        if len(candidate) > max_chars:
+            break
+        result = candidate
+    return result
+
+
+def _truncate_to_budget(
+    sections: list[tuple[str, str]],
+    budget: int = TOTAL_CHAR_BUDGET,
+) -> str:
+    """Assemble sections within *budget* chars using priority-ordered dropping.
+
+    Each section is first truncated to its per-section cap. If the total still
+    exceeds *budget*, sections are dropped in ascending priority order (lowest
+    priority value first) until the total fits. Sections with equal priority
+    are dropped largest-first to reclaim the most space.
+    """
+    # Step 1: per-section truncation
+    capped: list[tuple[str, str, int]] = []  # (name, text, priority)
+    for name, text in sections:
+        if not text:
+            continue
+        char_cap, priority = _SECTION_LIMITS.get(name, (300, 5))
+        capped.append((name, _truncate_section(text, char_cap), priority))
+
+    # Step 2: check total
+    total = sum(len(t) for _, t, _ in capped)
+    if total <= budget:
+        return "".join(t for _, t, _ in capped)
+
+    # Step 3: drop sections by ascending priority, then largest first within tier
+    droppable = sorted(
+        [(i, name, priority, len(text))
+         for i, (name, text, priority) in enumerate(capped)],
+        key=lambda x: (x[2], -x[3]),  # low priority first, then largest
+    )
+
+    dropped: set[int] = set()
+    for idx, _name, _prio, _size in droppable:
+        if total <= budget:
+            break
+        dropped.add(idx)
+        total -= _size
+
+    return "".join(
+        text for i, (_, text, _) in enumerate(capped) if i not in dropped
+    )
+
+
 def encode_raw_inputs(raw_inputs: dict) -> str:
-    """Encode raw_inputs as TOON. Returns compact string for prompt injection."""
-    parts = [
-        _encode_fundamentals(raw_inputs.get("fundamentals") or {}),
-        _encode_technicals(raw_inputs.get("technicals") or {}),
-        _encode_sector(raw_inputs.get("sector") or {}),
-        _encode_sentiment(raw_inputs.get("sentiment") or {}),
-        _encode_news(raw_inputs.get("news") or []),
+    """Encode raw_inputs as TOON. Returns compact string for prompt injection.
+
+    Applies per-section truncation then priority-ordered dropping to stay
+    within the 500-token (≈2000 char) budget.
+    """
+    sections = [
+        ("fundamentals", _encode_fundamentals(raw_inputs.get("fundamentals") or {})),
+        ("technicals", _encode_technicals(raw_inputs.get("technicals") or {})),
+        ("sector", _encode_sector(raw_inputs.get("sector") or {})),
+        ("sentiment", _encode_sentiment(raw_inputs.get("sentiment") or {})),
+        ("news", _encode_news(raw_inputs.get("news") or [])),
+        ("analyst_actions", _encode_analyst_actions(
+            raw_inputs.get("analyst_actions") or []
+        )),
+        ("macro", _encode_macro_context(
+            raw_inputs.get("macro_context") or []
+        )),
     ]
-    return "".join(p for p in parts if p)
+
+    return _truncate_to_budget(sections)
 
 
 def token_estimate(text: str) -> int:

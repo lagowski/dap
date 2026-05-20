@@ -17,10 +17,15 @@ import pytest
 # ---------------------------------------------------------------------------
 
 _FUNDAMENTALS = {"symbol": "SOFI", "price": 10.5, "pe_ratio": 25.3, "sector": "Financial Services", "eps": 1.5}
-_TECHNICALS = {"symbol": "SOFI", "rsi_14": 58.2, "macd_signal": "bullish"}
+_TECHNICALS = {"symbol": "SOFI", "rsi_14": 58.2, "macd_signal": 0.15}
 _NEWS = [{"headline": "SOFI beats earnings", "sentiment": 0.8}]
 _SENTIMENT = {"symbol": "SOFI", "score": 0.65, "window_days": 30}
 _SECTOR = {"symbol": "SOFI", "sector_etf": "XLF", "etf_return_30d": 0.02, "relative_strength": 0.05}
+_YAHOO_NEWS = [{"headline": "Yahoo: SOFI surges", "source": "Yahoo Finance",
+                "datetime_utc": "2026-05-20T00:00:00+00:00", "url": "https://example.com"}]
+_ANALYST_ACTIONS = [{"firm": "Goldman", "action": "Upgrade", "rating": "Buy",
+                     "price_target": "$15", "date": "2026-05-15"}]
+_MACRO_CALENDAR = [{"event": "FOMC", "date": "May 20", "impact": "high"}]
 
 _LLM_BUY_RESPONSE = json.dumps({
     "decision": "BUY",
@@ -53,8 +58,15 @@ def mock_all_fetches():
          patch("scripts.fetch_technicals.fetch_technicals", return_value=_TECHNICALS) as f2, \
          patch("scripts.fetch_news.fetch_news", return_value=_NEWS) as f3, \
          patch("scripts.fetch_news_sentiment.fetch_news_sentiment", return_value=_SENTIMENT) as f4, \
-         patch("scripts.fetch_sector.fetch_sector", return_value=_SECTOR) as f5:
-        yield {"fundamentals": f1, "technicals": f2, "news": f3, "sentiment": f4, "sector": f5}
+         patch("scripts.fetch_sector.fetch_sector", return_value=_SECTOR) as f5, \
+         patch("scripts.fetch_yahoo_news.fetch_yahoo_news", return_value=_YAHOO_NEWS) as f6, \
+         patch("scripts.fetch_analyst_actions.fetch_analyst_actions", return_value=_ANALYST_ACTIONS) as f7, \
+         patch("scripts.fetch_macro_calendar.fetch_macro_calendar", return_value=_MACRO_CALENDAR) as f8:
+        yield {
+            "fundamentals": f1, "technicals": f2, "news": f3, "sentiment": f4,
+            "sector": f5, "yahoo_news": f6, "analyst_actions": f7,
+            "macro_calendar": f8,
+        }
 
 
 @pytest.fixture()
@@ -99,17 +111,44 @@ def mock_db_write():
 # ---------------------------------------------------------------------------
 
 
-async def test_run_calls_all_five_fetches_concurrently(mock_all_fetches, mock_ollama_ok, mock_db_write):
-    """All 5 fetches are dispatched via asyncio.gather."""
+async def test_run_calls_all_fetches_concurrently(mock_all_fetches, mock_ollama_ok, mock_db_write):
+    """All fetches (including new sources) are dispatched via asyncio.gather."""
     with mock_ollama_ok:
         from cfd.research import run
 
         result = await run("SOFI", strategy="small-cap")
 
     assert result["symbol"] == "SOFI"
-    # All 5 fetches were called
-    for name, mock_fn in mock_all_fetches.items():
-        mock_fn.assert_called_once_with("SOFI")
+    # All symbol-based fetches were called with the symbol
+    for name in ("fundamentals", "technicals", "news", "sentiment", "sector",
+                 "yahoo_news", "analyst_actions"):
+        mock_all_fetches[name].assert_called_once_with("SOFI")
+    # macro_calendar takes no arguments
+    mock_all_fetches["macro_calendar"].assert_called_once_with()
+
+
+async def test_research_gather_includes_yahoo_news(mock_all_fetches, mock_ollama_ok, mock_db_write):
+    """Yahoo news fetcher is called during research."""
+    with mock_ollama_ok:
+        from cfd.research import run
+        await run("SOFI", strategy="small-cap")
+    mock_all_fetches["yahoo_news"].assert_called_once()
+
+
+async def test_research_gather_includes_analyst_actions(mock_all_fetches, mock_ollama_ok, mock_db_write):
+    """Analyst actions fetcher is called during research."""
+    with mock_ollama_ok:
+        from cfd.research import run
+        await run("SOFI", strategy="small-cap")
+    mock_all_fetches["analyst_actions"].assert_called_once()
+
+
+async def test_research_gather_includes_macro_calendar(mock_all_fetches, mock_ollama_ok, mock_db_write):
+    """Macro calendar fetcher is called during research."""
+    with mock_ollama_ok:
+        from cfd.research import run
+        await run("SOFI", strategy="small-cap")
+    mock_all_fetches["macro_calendar"].assert_called_once()
 
 
 # ---------------------------------------------------------------------------

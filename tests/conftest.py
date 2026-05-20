@@ -14,7 +14,8 @@ import yaml
 # This runs before any test collection so mock.patch can find the attributes.
 _scripts_pkg = importlib.import_module("scripts")
 for _sub in ("fetch_fundamentals", "fetch_news", "fetch_sector", "fetch_technicals",
-             "fetch_news_sentiment", "fill_outcomes"):
+             "fetch_news_sentiment", "fill_outcomes",
+             "fetch_yahoo_news", "fetch_analyst_actions", "fetch_macro_calendar"):
     _full = f"scripts.{_sub}"
     if _full not in sys.modules:
         try:

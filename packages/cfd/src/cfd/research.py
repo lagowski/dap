@@ -40,6 +40,9 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
     from scripts.fetch_news import fetch_news
     from scripts.fetch_news_sentiment import fetch_news_sentiment
     from scripts.fetch_sector import fetch_sector
+    from scripts.fetch_yahoo_news import fetch_yahoo_news
+    from scripts.fetch_analyst_actions import fetch_analyst_actions
+    from scripts.fetch_macro_calendar import fetch_macro_calendar
     from scripts.score_and_decide import score_and_decide
     from scripts.write_report import insert_research_run, generate_report_md, derive_confidence
 
@@ -50,12 +53,21 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
         _wrap_fetch("news", fetch_news, symbol),
         _wrap_fetch("sentiment", fetch_news_sentiment, symbol),
         _wrap_fetch("sector", fetch_sector, symbol),
+        _wrap_fetch("yahoo_news", fetch_yahoo_news, symbol),
+        _wrap_fetch("analyst_actions", fetch_analyst_actions, symbol),
+        _wrap_fetch("macro_context", fetch_macro_calendar),
     )
 
     raw_inputs: dict[str, Any] = {}
     for name, data in results:
         if data is not None:
             raw_inputs[name] = data
+
+    # Merge Yahoo news into the main news list for unified headline context
+    yahoo_news = raw_inputs.pop("yahoo_news", None)
+    if yahoo_news:
+        existing_news = raw_inputs.get("news") or []
+        raw_inputs["news"] = existing_news + yahoo_news
 
     if not raw_inputs:
         raise RuntimeError(f"All fetches failed for {symbol}")
@@ -279,6 +291,8 @@ FUNDAMENTALS (base 0.50) — check sector context above before applying PE penal
 NEWS SENTIMENT (base 0.40):
   3+ positive headlines +0.20  1-2 positive +0.10  0 headlines = 0.40  negative -0.20
   Reddit articles>10 +0.10 (high retail attention)  articles 3-10 +0.05  articles=0 = neutral
+  Analyst upgrade +0.10  Analyst downgrade -0.15  Multiple upgrades +0.15
+  High-impact macro event within 7 days: +0.05 if supportive, -0.10 if restrictive (rate hike)
 Clamp all scores to [0.0, 1.0] after adjustments."""
 
     return (

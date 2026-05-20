@@ -26,6 +26,21 @@
       "script": "scripts/fetch_sector.py"
     },
     {
+      "name": "fetch_yahoo_news",
+      "description": "Fetch recent news headlines from Yahoo Finance via yfinance",
+      "script": "scripts/fetch_yahoo_news.py"
+    },
+    {
+      "name": "fetch_analyst_actions",
+      "description": "Fetch analyst upgrades/downgrades from Finviz",
+      "script": "scripts/fetch_analyst_actions.py"
+    },
+    {
+      "name": "fetch_macro_calendar",
+      "description": "Fetch upcoming macro-economic calendar events (FOMC, CPI, NFP)",
+      "script": "scripts/fetch_macro_calendar.py"
+    },
+    {
       "name": "score_and_decide",
       "description": "Aggregate all data sources and produce a BUY/PASS score with rationale",
       "script": "scripts/score_and_decide.py"
@@ -41,6 +56,9 @@
     { "from": "fetch_news_sentiment", "to": "score_and_decide" },
     { "from": "fetch_technicals", "to": "score_and_decide" },
     { "from": "fetch_sector", "to": "score_and_decide" },
+    { "from": "fetch_yahoo_news", "to": "score_and_decide" },
+    { "from": "fetch_analyst_actions", "to": "score_and_decide" },
+    { "from": "fetch_macro_calendar", "to": "score_and_decide" },
     { "from": "score_and_decide", "to": "write_report" }
   ]
 }

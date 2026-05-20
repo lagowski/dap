@@ -30,6 +30,9 @@ def test_bundle_declares_all_dag_nodes(bundle):
         "fetch_news_sentiment",
         "fetch_technicals",
         "fetch_sector",
+        "fetch_yahoo_news",
+        "fetch_analyst_actions",
+        "fetch_macro_calendar",
         "score_and_decide",
         "write_report",
     }
