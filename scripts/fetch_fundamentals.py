@@ -1,8 +1,11 @@
-"""Fetch structured fundamentals JSON for a stock symbol via yfinance.
+"""Fetch structured fundamentals JSON for a stock symbol.
 
-Price field: if yfinance returns None (common for EU/UK symbols), falls back
-to MT5 gateway using mt5_name from cfd_universe — MT5 has price for all CFDs.
-All other fields (EPS, PE, revenue, etc.) are yfinance-only.
+Data source priority:
+  1. yfinance with native symbol (works for US, some EU)
+  2. yfinance with exchange suffix (EU/UK: .L .DE .PA .MC .ST .AS .WA .BR .CO .HE .LS)
+  3. Finviz scrape (US only, when yfinance returns incomplete data)
+
+Price field: if all sources return None, falls back to MT5 gateway.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 
 import requests
@@ -36,22 +40,104 @@ FIELD_MAP: dict[str, str] = {
     "industry":         "industry",
 }
 
-# Numeric fields that need float() conversion to strip numpy types
 _NUMERIC_FIELDS = {
     "price", "market_cap", "pe_ratio", "eps",
     "revenue_growth_yoy", "earnings_growth_yoy", "profit_margin",
     "debt_equity", "current_ratio", "free_cash_flow", "roe", "float_shares",
 }
 
+# Region → yfinance exchange suffix
+_REGION_SUFFIX: dict[str, str] = {
+    "UK": ".L",
+    "DE": ".DE",
+    "FR": ".PA",
+    "ES": ".MC",
+    "SE": ".ST",
+    "NL": ".AS",
+    "PL": ".WA",
+    "BE": ".BR",
+    "DK": ".CO",
+    "FI": ".HE",
+    "PT": ".LS",
+}
+
+# Finviz field names → our output keys
+_FINVIZ_FIELD_MAP: dict[str, str] = {
+    "P/E":          "pe_ratio",
+    "EPS (ttm)":    "eps",
+    "Forward P/E":  "pe_forward",
+    "PEG":          "peg_ratio",
+    "Sector":       "sector",
+    "Industry":     "industry",
+}
+
 
 def _safe_float(value: object) -> float | None:
-    """Convert *value* to a native Python float, or return None."""
     if value is None:
         return None
     try:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _parse_finviz_num(value: str) -> float | None:
+    """Parse Finviz number strings like '4391.08B', '8.27', '-' → float or None."""
+    if not value or value == "-":
+        return None
+    value = value.strip().replace(",", "")
+    multipliers = {"B": 1e9, "M": 1e6, "K": 1e3, "T": 1e12}
+    if value[-1].upper() in multipliers:
+        try:
+            return float(value[:-1]) * multipliers[value[-1].upper()]
+        except ValueError:
+            return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _yfinance_info(ticker_symbol: str) -> dict:
+    """Fetch yfinance info dict and map to output fields."""
+    try:
+        info = yfinance.Ticker(ticker_symbol).info
+    except Exception:
+        return {}
+    result: dict = {}
+    for yf_key, out_key in FIELD_MAP.items():
+        raw = info.get(yf_key)
+        if raw is None:
+            continue
+        result[out_key] = _safe_float(raw) if out_key in _NUMERIC_FIELDS else raw
+    return result
+
+
+def _finviz_fallback(symbol: str) -> dict:
+    """Scrape Finviz for US symbol fundamentals. Returns partial dict on failure."""
+    try:
+        from finvizfinance.quote import finvizfinance as FinvizStock
+        raw = FinvizStock(symbol).ticker_fundament()
+        result: dict = {}
+        for fv_key, out_key in _FINVIZ_FIELD_MAP.items():
+            val = raw.get(fv_key)
+            if val and val != "-":
+                if out_key in _NUMERIC_FIELDS:
+                    parsed = _parse_finviz_num(str(val))
+                    if parsed is not None:
+                        result[out_key] = parsed
+                else:
+                    result[out_key] = val
+        # Market cap from Finviz if needed
+        mc = _parse_finviz_num(raw.get("Market Cap", "-"))
+        if mc:
+            result["market_cap"] = mc
+        if result:
+            logger.debug("Finviz fallback provided: %s for %s", list(result.keys()), symbol)
+        return result
+    except Exception as exc:
+        logger.debug("Finviz fallback failed for %s: %s", symbol, exc)
+        return {}
 
 
 def _mt5_price(symbol: str) -> float | None:
@@ -74,7 +160,6 @@ def _mt5_price(symbol: str) -> float | None:
                     return None
                 mt5_name = row[0]
 
-        # Try tick first (live price), fall back to latest D1 bar close
         r = requests.get(
             f"{MT5_GATEWAY_URL}/api/market/symbols/{mt5_name}/tick",
             timeout=5,
@@ -85,7 +170,6 @@ def _mt5_price(symbol: str) -> float | None:
             if price and price > 0:
                 return float(price)
 
-        # Fallback: latest D1 close
         r2 = requests.get(
             f"{MT5_GATEWAY_URL}/api/market/rates/{mt5_name}/from-pos",
             params={"timeframe": "D1", "start_pos": 0, "count": 1},
@@ -100,25 +184,70 @@ def _mt5_price(symbol: str) -> float | None:
     return None
 
 
+def _get_region(symbol: str) -> str | None:
+    """Look up the region for a symbol from cfd_universe."""
+    try:
+        import psycopg
+        from dotenv import load_dotenv
+        load_dotenv()
+        db_url = os.getenv("DATABASE_URL", "")
+        if not db_url:
+            return None
+        with psycopg.connect(db_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT region FROM cfd_universe WHERE symbol = %s AND active = true",
+                    (symbol,)
+                )
+                row = cur.fetchone()
+                return row[0] if row else None
+    except Exception:
+        return None
+
+
+def _needs_fallback(result: dict) -> bool:
+    """Return True if key fundamental fields are missing."""
+    return result.get("eps") is None or result.get("pe_ratio") is None
+
+
 def fetch_fundamentals(symbol: str) -> dict:
     """Return a dict of fundamental data for *symbol*.
 
-    Price comes from yfinance when available; falls back to MT5 gateway
-    so EU/UK symbols that yfinance can't price still get a valid value.
+    Tries yfinance first, then exchange-suffix yfinance for EU/UK stocks,
+    then Finviz for US stocks when key fields are still missing.
+    Price falls back to MT5 gateway if all sources return None.
     """
-    ticker = yfinance.Ticker(symbol)
-    info: dict = ticker.info
+    result: dict = {"symbol": symbol}
 
-    result: dict[str, object] = {"symbol": symbol}
+    # 1. yfinance with native symbol
+    yf_data = _yfinance_info(symbol)
+    result.update(yf_data)
 
-    for yf_key, out_key in FIELD_MAP.items():
-        raw = info.get(yf_key)
-        if out_key in _NUMERIC_FIELDS:
-            result[out_key] = _safe_float(raw)
-        else:
-            result[out_key] = raw if raw is not None else None
+    # Look up region once — used for both EU suffix and US Finviz fallback
+    region: str | None = None
+    if _needs_fallback(result):
+        region = _get_region(symbol)
 
-    # Price fallback: yfinance often returns None for EU/UK CFDs
+    # 2. EU/UK: try with exchange suffix when key fields missing
+    if _needs_fallback(result):
+        suffix = _REGION_SUFFIX.get(region or "")
+        if suffix:
+            yf_suffix = _yfinance_info(symbol + suffix)
+            for key, val in yf_suffix.items():
+                if result.get(key) is None and val is not None:
+                    result[key] = val
+            if yf_suffix:
+                logger.debug("Exchange suffix %s provided data for %s", suffix, symbol)
+
+    # 3. US: Finviz fallback when key fields still missing
+    if _needs_fallback(result):
+        if region == "US" or region is None:
+            fv_data = _finviz_fallback(symbol)
+            for key, val in fv_data.items():
+                if result.get(key) is None and val is not None:
+                    result[key] = val
+
+    # 4. Price: MT5 gateway as final fallback
     if result.get("price") is None:
         mt5_p = _mt5_price(symbol)
         if mt5_p is not None:
