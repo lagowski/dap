@@ -86,8 +86,8 @@ def check(conn: psycopg.Connection) -> None:
         msg = (
             f"⚠️ CFD second-pass alert — {today}\n"
             f"Top {top_n} symbols have no claude_decision — Claude pass didn't run.\n"
-            "Likely cause: dixter-pc down or cfd-claude-analysis.service failed.\n"
-            "Check: ssh -p 2222 dixter@10.204.201.9 'systemctl status cfd-claude-analysis'"
+            "Likely cause: CLAUDE_BRIDGE_HOST unreachable or cron didn't fire.\n"
+            "Check: ssh -p 2222 dixter@192.168.1.100 'crontab -l | grep claude_second_pass'"
         )
         logger.warning(msg)
         send_telegram(msg)
