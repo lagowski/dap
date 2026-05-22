@@ -21,34 +21,28 @@ def fetch_yahoo_news(symbol: str, max_articles: int = 5) -> list[dict[str, Any]]
 
     results: list[dict[str, Any]] = []
     for item in raw_news[:max_articles]:
-        # yfinance now returns a nested structure:
-        #   {"id": "...", "content": {"title": "...", "pubDate": "2026-05-19T...",
-        #    "provider": {"displayName": "..."}, "canonicalUrl": {"url": "..."}}}
-        # Fall back to the legacy flat keys for older yfinance versions.
-        content = item.get("content")
-        if content and isinstance(content, dict):
-            headline = content.get("title", "")
-            provider = content.get("provider") or {}
-            source = provider.get("displayName", "Yahoo Finance")
-            dt_utc = content.get("pubDate", "")
-            canon = content.get("canonicalUrl") or {}
-            url = canon.get("url", "")
+        # yfinance changed response format: content is now nested under item["content"]
+        # New: {"id": "...", "content": {"title": "...", "pubDate": "2026-05-19T11:09:06Z",
+        #        "provider": {"displayName": "..."}, "canonicalUrl": {"url": "..."}}}
+        # Old (pre-2026): {"title": "...", "providerPublishTime": 1234, "publisher": "...", "link": "..."}
+        content = item.get("content") or item  # fall back to flat format if no "content" key
+        pub_date = content.get("pubDate") or ""
+        if pub_date:
+            try:
+                dt_utc = datetime.fromisoformat(pub_date.replace("Z", "+00:00")).isoformat()
+            except ValueError:
+                dt_utc = pub_date
         else:
             ts = item.get("providerPublishTime", 0)
-            dt_utc = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
-            headline = item.get("title", "")
-            source = item.get("publisher", "Yahoo Finance")
-            url = item.get("link", "")
+            dt_utc = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts else ""
 
-        # Guard against epoch fallback producing 1970-01-01 dates
-        if dt_utc and dt_utc.startswith("1970-01-01"):
-            dt_utc = ""
-
+        provider = content.get("provider") or {}
+        canonical = content.get("canonicalUrl") or {}
         results.append({
-            "headline": headline,
-            "source": source,
+            "headline": content.get("title", ""),
+            "source": provider.get("displayName") or item.get("publisher", "Yahoo Finance"),
             "datetime_utc": dt_utc,
-            "url": url,
+            "url": canonical.get("url") or item.get("link", ""),
         })
 
     return results
