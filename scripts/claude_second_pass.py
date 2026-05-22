@@ -191,8 +191,9 @@ def call_bridge(prompt: str) -> dict | None:
                 user_host, _, port_str = bridge_host.rpartition(":")
                 port = int(port_str) if port_str.isdigit() else 22
                 prompt_escaped = prompt.replace("'", "'\\''")
+                # cd /tmp so no CLAUDE.md in cwd overrides Claude's behaviour
                 ssh_cmd = (
-                    f"echo '{prompt_escaped}' | "
+                    f"cd /tmp && echo '{prompt_escaped}' | "
                     f"claude --allowedTools '' --max-turns 1"
                 )
                 proc = subprocess.run(
@@ -203,7 +204,9 @@ def call_bridge(prompt: str) -> dict | None:
                 proc = subprocess.run(
                     ["claude", "--allowedTools", "", "--max-turns", "1"],
                     input=prompt,
-                    capture_output=True, text=True, env=env, timeout=180,
+                    capture_output=True, text=True, env=env,
+                    cwd="/tmp",  # neutral cwd — no CLAUDE.md to override analyst behaviour
+                    timeout=180,
                 )
 
             raw_text = _clean_claude_output(proc.stdout + proc.stderr)
