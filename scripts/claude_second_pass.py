@@ -170,45 +170,54 @@ def build_claude_prompt(run: dict, all_buys: list[dict]) -> str:
     return prompt
 
 
+_MAX_RETRIES = 2
+
+
 def call_bridge(prompt: str) -> dict | None:
     """Call claude CLI directly via subprocess (Mode B, subscription budget).
 
     Set CLAUDE_BRIDGE_HOST=user@host:port to run on a remote machine via SSH.
     Example: CLAUDE_BRIDGE_HOST=dixter@192.168.1.100:2222 (dixter-pc, ~2× faster).
-    Defaults to running locally.
+    Defaults to running locally. Retries up to _MAX_RETRIES times on failure.
     """
     bridge_host = os.getenv("CLAUDE_BRIDGE_HOST", "")
     env = os.environ.copy()
     for k in _NESTING_GUARDS:
         env.pop(k, None)
 
-    try:
-        if bridge_host:
-            user_host, _, port_str = bridge_host.rpartition(":")
-            port = int(port_str) if port_str.isdigit() else 22
-            prompt_escaped = prompt.replace("'", "'\\''")
-            ssh_cmd = (
-                f"echo '{prompt_escaped}' | "
-                f"claude --allowedTools '' --max-turns 1"
-            )
-            proc = subprocess.run(
-                ["ssh", "-p", str(port), user_host, ssh_cmd],
-                capture_output=True, text=True, timeout=180,
-            )
-        else:
-            proc = subprocess.run(
-                ["claude", "--allowedTools", "", "--max-turns", "1"],
-                input=prompt,
-                capture_output=True, text=True, env=env, timeout=180,
-            )
+    for attempt in range(1, _MAX_RETRIES + 1):
+        try:
+            if bridge_host:
+                user_host, _, port_str = bridge_host.rpartition(":")
+                port = int(port_str) if port_str.isdigit() else 22
+                prompt_escaped = prompt.replace("'", "'\\''")
+                ssh_cmd = (
+                    f"echo '{prompt_escaped}' | "
+                    f"claude --allowedTools '' --max-turns 1"
+                )
+                proc = subprocess.run(
+                    ["ssh", "-p", str(port), user_host, ssh_cmd],
+                    capture_output=True, text=True, timeout=180,
+                )
+            else:
+                proc = subprocess.run(
+                    ["claude", "--allowedTools", "", "--max-turns", "1"],
+                    input=prompt,
+                    capture_output=True, text=True, env=env, timeout=180,
+                )
 
-        raw_text = _clean_claude_output(proc.stdout + proc.stderr)
-        m = re.search(r"\{.*\}", raw_text, re.DOTALL)
-        if m:
-            return json.loads(m.group(0))
-        logger.warning("Claude: no JSON in output — first 200 chars: %s", raw_text[:200])
-    except Exception as exc:
-        logger.error("Claude subprocess call failed: %s", exc)
+            raw_text = _clean_claude_output(proc.stdout + proc.stderr)
+            m = re.search(r"\{.*\}", raw_text, re.DOTALL)
+            if m:
+                return json.loads(m.group(0))
+            logger.warning(
+                "Claude: no JSON in output (attempt %d/%d) — first 200 chars: %s",
+                attempt, _MAX_RETRIES, raw_text[:200],
+            )
+        except Exception as exc:
+            logger.error("Claude subprocess call failed (attempt %d/%d): %s",
+                         attempt, _MAX_RETRIES, exc)
+
     return None
 
 
@@ -265,14 +274,17 @@ def main() -> None:
     logger.info("Claude deep-dive on %d BUY signals: %s",
                 len(buys), [r["symbol"] for r in buys])
 
+    attempted = len(buys)
     results = []
+    errors = 0
     for run in buys:
         symbol = run["symbol"]
         logger.info("Calling Claude for %s (local LLM score=%.3f)...", symbol, run["score"])
         prompt = build_claude_prompt(run, buys)
         result = call_bridge(prompt)
         if not result:
-            logger.warning("No result for %s — skipping", symbol)
+            logger.warning("No result for %s after %d retries — skipping", symbol, _MAX_RETRIES)
+            errors += 1
             continue
 
         with psycopg.connect(DATABASE_URL) as conn:
@@ -283,35 +295,34 @@ def main() -> None:
                     symbol, result.get("decision"), result.get("score", 0),
                     result.get("vs_gemma4", "?"))
 
+    reviewed = len(results)
+    error_suffix = f" ({errors} errored)" if errors else ""
+
     if not results:
         return
 
     # Split into confirmed BUYs vs downgrades
     confirmed = [(run, r) for run, r in results if r.get("decision") == "BUY"]
-    reviewed  = len(results)
 
     if not confirmed:
-        # No confirmed BUYs — send a single summary line, no noise
         send_telegram(
-            f"🤖 Claude reviewed {reviewed} Gemma4 BUY signal{'s' if reviewed != 1 else ''} — "
-            f"0 confirmed. No action today."
+            f"🤖 Claude reviewed {reviewed}/{attempted} Gemma4 BUY signal"
+            f"{'s' if reviewed != 1 else ''}{error_suffix} — 0 confirmed. No action today."
         )
         logger.info("Claude: 0/%d signals confirmed as BUY", reviewed)
         return
 
     # Only show confirmed BUYs
-    lines = [f"🤖 Claude confirmed BUYs — {date.today()} ({len(confirmed)}/{reviewed} signals)\n"]
+    lines = [f"🤖 Claude confirmed BUYs — {date.today()} ({len(confirmed)}/{reviewed} signals{error_suffix})\n"]
     for run, r in sorted(confirmed, key=lambda x: x[1].get("score", 0), reverse=True):
-        sym     = run["symbol"]
-        g_sc    = run["score"]
-        c_sc    = r.get("score", 0.0)
-        conf    = r.get("confidence", "?")
-        catalyst = (r.get("key_catalysts") or [""])[0] if isinstance(r.get("key_catalysts"), list) else ""
-        concern  = r.get("key_concern", "")
-        emoji   = score_emoji(c_sc)
+        sym    = run["symbol"]
+        g_sc   = run["score"]
+        c_sc   = r.get("score", 0.0)
+        conf   = r.get("confidence", "?")
+        concern = r.get("key_concern", "")
+        emoji  = score_emoji(c_sc)
         lines.append(
             f"{emoji} {sym}  Gemma4:{g_sc:.2f} ✓ Claude:{c_sc:.2f} BUY ({conf})\n"
-            + (f"   💡 {catalyst}\n" if catalyst else "")
             + (f"   ⚠️ {concern}" if concern else "")
         )
 
