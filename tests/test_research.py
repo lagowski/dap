@@ -26,6 +26,8 @@ _YAHOO_NEWS = [{"headline": "Yahoo: SOFI surges", "source": "Yahoo Finance",
 _ANALYST_ACTIONS = [{"firm": "Goldman", "action": "Upgrade", "rating": "Buy",
                      "price_target": "$15", "date": "2026-05-15"}]
 _MACRO_CALENDAR = [{"event": "FOMC", "date": "May 20", "impact": "high"}]
+_MARKETWATCH_NEWS = [{"headline": "Markets rally on earnings", "source": "MarketWatch",
+                      "datetime_utc": "2026-05-20T14:30:00Z", "url": "https://marketwatch.com/story"}]
 
 _LLM_BUY_RESPONSE = json.dumps({
     "decision": "BUY",
@@ -61,11 +63,12 @@ def mock_all_fetches():
          patch("scripts.fetch_sector.fetch_sector", return_value=_SECTOR) as f5, \
          patch("scripts.fetch_yahoo_news.fetch_yahoo_news", return_value=_YAHOO_NEWS) as f6, \
          patch("scripts.fetch_analyst_actions.fetch_analyst_actions", return_value=_ANALYST_ACTIONS) as f7, \
-         patch("scripts.fetch_macro_calendar.fetch_macro_calendar", return_value=_MACRO_CALENDAR) as f8:
+         patch("scripts.fetch_macro_calendar.fetch_macro_calendar", return_value=_MACRO_CALENDAR) as f8, \
+         patch("scripts.fetch_marketwatch_news.fetch_marketwatch_news", return_value=_MARKETWATCH_NEWS) as f9:
         yield {
             "fundamentals": f1, "technicals": f2, "news": f3, "sentiment": f4,
             "sector": f5, "yahoo_news": f6, "analyst_actions": f7,
-            "macro_calendar": f8,
+            "macro_calendar": f8, "marketwatch_news": f9,
         }
 
 
@@ -121,7 +124,7 @@ async def test_run_calls_all_fetches_concurrently(mock_all_fetches, mock_ollama_
     assert result["symbol"] == "SOFI"
     # All symbol-based fetches were called with the symbol
     for name in ("fundamentals", "technicals", "news", "sentiment", "sector",
-                 "yahoo_news", "analyst_actions"):
+                 "yahoo_news", "analyst_actions", "marketwatch_news"):
         mock_all_fetches[name].assert_called_once_with("SOFI")
     # macro_calendar takes no arguments
     mock_all_fetches["macro_calendar"].assert_called_once_with()
@@ -149,6 +152,24 @@ async def test_research_gather_includes_macro_calendar(mock_all_fetches, mock_ol
         from cfd.research import run
         await run("SOFI", strategy="small-cap")
     mock_all_fetches["macro_calendar"].assert_called_once()
+
+
+async def test_research_gather_includes_marketwatch_news(mock_all_fetches, mock_ollama_ok, mock_db_write):
+    """MarketWatch news fetcher is called during research (9th lane)."""
+    with mock_ollama_ok:
+        from cfd.research import run
+        await run("SOFI", strategy="small-cap")
+    mock_all_fetches["marketwatch_news"].assert_called_once_with("SOFI")
+
+
+async def test_marketwatch_news_merged_into_news(mock_all_fetches, mock_ollama_ok, mock_db_write):
+    """MarketWatch results are merged into raw_inputs['news'] alongside Yahoo news."""
+    with mock_ollama_ok:
+        from cfd.research import run
+        result = await run("SOFI", strategy="small-cap")
+    news = result["raw_inputs"]["news"]
+    headlines = [n.get("headline", "") for n in news]
+    assert "Markets rally on earnings" in headlines
 
 
 # ---------------------------------------------------------------------------

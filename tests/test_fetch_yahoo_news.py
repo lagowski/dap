@@ -15,16 +15,27 @@ from scripts.fetch_yahoo_news import fetch_yahoo_news, main, parse_args
 # ---------------------------------------------------------------------------
 
 SAMPLE_YAHOO_ARTICLE = {
-    "title": "SOFI Q1 earnings beat expectations",
-    "publisher": "Yahoo Finance",
-    "providerPublishTime": 1715900000,
-    "link": "https://finance.yahoo.com/article1",
+    "id": "abc-123",
+    "content": {
+        "title": "SOFI Q1 earnings beat expectations",
+        "pubDate": "2026-05-19T11:09:06Z",
+        "provider": {"displayName": "Yahoo Finance"},
+        "canonicalUrl": {"url": "https://finance.yahoo.com/article1"},
+    },
 }
 
 
 def _make_yahoo_articles(n: int) -> list[dict]:
     return [
-        {**SAMPLE_YAHOO_ARTICLE, "title": f"Yahoo Headline {i}"}
+        {
+            "id": f"id-{i}",
+            "content": {
+                "title": f"Yahoo Headline {i}",
+                "pubDate": "2026-05-19T11:09:06Z",
+                "provider": {"displayName": "Yahoo Finance"},
+                "canonicalUrl": {"url": f"https://finance.yahoo.com/article{i}"},
+            },
+        }
         for i in range(n)
     ]
 
@@ -106,3 +117,39 @@ def test_fetch_yahoo_news_output_is_json_serializable(mock_ticker_cls):
 def test_cli_accepts_symbol_argument():
     symbol = parse_args(["SOFI"])
     assert symbol == "SOFI"
+
+
+# ---------------------------------------------------------------------------
+# Epoch guard — AC2: no 1970-01-01 timestamps
+# ---------------------------------------------------------------------------
+
+
+@patch("scripts.fetch_yahoo_news.yfinance.Ticker")
+def test_no_epoch_dates_in_output(mock_ticker_cls):
+    """Articles must never have 1970-01-01 epoch fallback dates (AC2)."""
+    ticker = MagicMock()
+    # Legacy flat item with providerPublishTime=0 should produce empty date
+    ticker.news = [
+        {"title": "Legacy article", "publisher": "Test", "providerPublishTime": 0, "link": ""},
+    ]
+    mock_ticker_cls.return_value = ticker
+
+    result = fetch_yahoo_news("TEST")
+    for article in result:
+        assert "1970-01-01" not in article["datetime_utc"]
+
+
+@patch("scripts.fetch_yahoo_news.yfinance.Ticker")
+def test_nested_content_extraction(mock_ticker_cls):
+    """New nested format extracts title, pubDate, provider, canonicalUrl correctly."""
+    ticker = MagicMock()
+    ticker.news = [SAMPLE_YAHOO_ARTICLE]
+    mock_ticker_cls.return_value = ticker
+
+    result = fetch_yahoo_news("SOFI")
+    assert len(result) == 1
+    art = result[0]
+    assert art["headline"] == "SOFI Q1 earnings beat expectations"
+    assert art["source"] == "Yahoo Finance"
+    assert art["datetime_utc"] == "2026-05-19T11:09:06Z"
+    assert art["url"] == "https://finance.yahoo.com/article1"

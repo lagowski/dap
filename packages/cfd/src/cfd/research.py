@@ -43,6 +43,7 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
     from scripts.fetch_yahoo_news import fetch_yahoo_news
     from scripts.fetch_analyst_actions import fetch_analyst_actions
     from scripts.fetch_macro_calendar import fetch_macro_calendar
+    from scripts.fetch_marketwatch_news import fetch_marketwatch_news
     from scripts.score_and_decide import score_and_decide
     from scripts.write_report import insert_research_run, generate_report_md, derive_confidence
 
@@ -56,6 +57,7 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
         _wrap_fetch("yahoo_news", fetch_yahoo_news, symbol),
         _wrap_fetch("analyst_actions", fetch_analyst_actions, symbol),
         _wrap_fetch("macro_context", fetch_macro_calendar),
+        _wrap_fetch("marketwatch_news", fetch_marketwatch_news, symbol),
     )
 
     raw_inputs: dict[str, Any] = {}
@@ -63,11 +65,16 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
         if data is not None:
             raw_inputs[name] = data
 
-    # Merge Yahoo news into the main news list for unified headline context
+    # Merge Yahoo + MarketWatch news into the main news list for unified headline context
     yahoo_news = raw_inputs.pop("yahoo_news", None)
     if yahoo_news:
         existing_news = raw_inputs.get("news") or []
         raw_inputs["news"] = existing_news + yahoo_news
+
+    marketwatch_news = raw_inputs.pop("marketwatch_news", None)
+    if marketwatch_news:
+        existing_news = raw_inputs.get("news") or []
+        raw_inputs["news"] = existing_news + marketwatch_news
 
     if not raw_inputs:
         raise RuntimeError(f"All fetches failed for {symbol}")

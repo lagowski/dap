@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import Any
 
-import httpx
 from bs4 import BeautifulSoup
 
 CALENDAR_URL = "https://www.forexfactory.com/calendar"
@@ -16,21 +16,70 @@ CALENDAR_URL = "https://www.forexfactory.com/calendar"
 def fetch_macro_calendar() -> list[dict[str, Any]]:
     """Fetch upcoming macro events from Forex Factory calendar.
 
+    Uses Playwright headless browser to bypass Cloudflare JS challenges.
+    Falls back to FRED API for key events if Playwright fetch fails.
+
     Returns a list of dicts with keys: event, date, impact.
     Impact is one of: high, medium, low.
     """
+    events = _fetch_via_playwright()
+    if not events:
+        events = _fetch_via_fred()
+    return events
+
+
+def _fetch_via_playwright() -> list[dict[str, Any]]:
+    """Fetch Forex Factory calendar using Playwright headless Chromium."""
     try:
-        resp = httpx.get(
-            CALENDAR_URL,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; CFD-Research/1.0)"},
-            timeout=10.0,
-            follow_redirects=True,
-        )
-        resp.raise_for_status()
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return []
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(CALENDAR_URL, wait_until="networkidle", timeout=30_000)
+            html = page.content()
+            browser.close()
     except Exception:
         return []
 
-    return _parse_calendar_html(resp.text)
+    return _parse_calendar_html(html)
+
+
+def _fetch_via_fred() -> list[dict[str, Any]]:
+    """Fallback: fetch key macro release dates from FRED API."""
+    api_key = os.getenv("FRED_API_KEY")
+    if not api_key:
+        return []
+
+    try:
+        from fredapi import Fred
+    except ImportError:
+        return []
+
+    try:
+        fred = Fred(api_key=api_key)
+        # Key macro series: FOMC (FEDFUNDS), CPI (CPIAUCSL), NFP (PAYEMS)
+        events: list[dict[str, Any]] = []
+        series_map = {
+            "FEDFUNDS": ("FOMC Rate Decision", "high"),
+            "CPIAUCSL": ("CPI Release", "high"),
+            "PAYEMS": ("Non-Farm Payrolls", "high"),
+        }
+        for series_id, (event_name, impact) in series_map.items():
+            info = fred.get_series_latest_release(series_id)
+            if info is not None and hasattr(info, "index") and len(info) > 0:
+                last_date = str(info.index[-1].date())
+                events.append({
+                    "event": event_name,
+                    "date": last_date,
+                    "impact": impact,
+                })
+        return events
+    except Exception:
+        return []
 
 
 def _parse_calendar_html(html: str) -> list[dict[str, Any]]:
