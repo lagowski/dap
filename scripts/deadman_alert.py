@@ -68,31 +68,39 @@ def check(conn: psycopg.Connection) -> None:
             send_telegram(msg)
             return
 
-        # Top-scored rows that Claude never reviewed (CLAUDE_REVIEW_MODE=top_n)
-        top_n = int(os.getenv("CLAUDE_REVIEW_TOP_N", "20"))
+        # Only alert if BUY symbols from today have no claude_decision.
+        # HOLD/PASS symbols are not reviewed by design (buy_only mode) — checking
+        # top_n regardless of decision caused a false alarm every morning.
         cur.execute(
-            """SELECT COUNT(*) FROM (
-                 SELECT id FROM cfd_research_runs
-                 WHERE run_date = %s
-                   AND claude_decision IS NULL
-                 ORDER BY score DESC
-                 LIMIT %s
-               ) t""",
-            (today, top_n),
+            """SELECT COUNT(*) FROM cfd_research_runs
+               WHERE run_date = %s
+                 AND decision = 'BUY'
+                 AND claude_decision IS NULL""",
+            (today,),
         )
         unreviewed: int = cur.fetchone()[0]
 
-    if unreviewed > 0:
+        cur.execute(
+            "SELECT COUNT(*) FROM cfd_research_runs WHERE run_date = %s AND decision = 'BUY'",
+            (today,),
+        )
+        total_buys: int = cur.fetchone()[0]
+
+    if total_buys == 0:
+        logger.info("Dead-man check passed — %d sweep rows, 0 BUY signals today (no review needed)",
+                    total_today)
+    elif unreviewed > 0:
         msg = (
             f"⚠️ CFD second-pass alert — {today}\n"
-            f"Top {top_n} symbols have no claude_decision — Claude pass didn't run.\n"
+            f"{unreviewed}/{total_buys} BUY signal(s) have no claude_decision — Claude pass didn't run.\n"
             "Likely cause: CLAUDE_BRIDGE_HOST unreachable or cron didn't fire.\n"
             "Check: ssh -p 2222 dixter@192.168.1.100 'crontab -l | grep claude_second_pass'"
         )
         logger.warning(msg)
         send_telegram(msg)
     else:
-        logger.info("Dead-man check passed — %d sweep rows, no unreviewed BUYs", total_today)
+        logger.info("Dead-man check passed — %d sweep rows, all %d BUY signal(s) reviewed",
+                    total_today, total_buys)
 
 
 def check_eod(conn: psycopg.Connection) -> None:
