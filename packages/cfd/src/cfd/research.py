@@ -44,6 +44,7 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
     from scripts.fetch_analyst_actions import fetch_analyst_actions
     from scripts.fetch_macro_calendar import fetch_macro_calendar
     from scripts.fetch_marketwatch_news import fetch_marketwatch_news
+    from scripts.fetch_market_events import fetch_market_events
     from scripts.score_and_decide import score_and_decide
     from scripts.write_report import insert_research_run, generate_report_md, derive_confidence
 
@@ -58,6 +59,7 @@ async def run(symbol: str, strategy: str = "small-cap") -> dict[str, Any]:
         _wrap_fetch("analyst_actions", fetch_analyst_actions, symbol),
         _wrap_fetch("macro_context", fetch_macro_calendar),
         _wrap_fetch("marketwatch_news", fetch_marketwatch_news, symbol),
+        _wrap_fetch("market_signal", fetch_market_events),
     )
 
     raw_inputs: dict[str, Any] = {}

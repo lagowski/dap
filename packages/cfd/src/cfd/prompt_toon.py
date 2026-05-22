@@ -154,6 +154,32 @@ def _encode_analyst_actions(actions: list) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _encode_market_signal(signal: dict) -> str:
+    """Encode aggregated market_events macro signal as a compact TOON section.
+
+    Only emitted when macro_risk is MEDIUM or HIGH — avoids token waste on
+    LOW-risk quiet periods.
+    """
+    if not signal or signal.get("macro_risk") == "LOW":
+        return ""
+    risk      = signal.get("macro_risk", "LOW")
+    net_dir   = signal.get("net_direction", 0.0)
+    crit      = signal.get("critical_count", 0)
+    bear      = signal.get("bearish_count", 0)
+    bull      = signal.get("bullish_count", 0)
+    eu        = signal.get("eu_impacted", False)
+    us        = signal.get("us_impacted", False)
+    key       = "; ".join((signal.get("key_events") or [])[:2])
+    lines = [
+        f"market_signal{{risk={risk},net={net_dir:+.2f},"
+        f"critical={crit},bearish={bear},bullish={bull},"
+        f"eu={int(eu)},us={int(us)}}}:"
+    ]
+    if key:
+        lines.append(f"  {key[:120]}")
+    return "\n".join(lines) + "\n"
+
+
 def _encode_macro_context(events: list) -> str:
     """Encode macro calendar events as CSV-style TOON section."""
     if not events:
@@ -280,6 +306,9 @@ def encode_raw_inputs(raw_inputs: dict) -> str:
         )),
         ("macro", _encode_macro_context(
             raw_inputs.get("macro_context") or []
+        )),
+        ("market_signal", _encode_market_signal(
+            raw_inputs.get("market_signal") or {}
         )),
     ]
 
