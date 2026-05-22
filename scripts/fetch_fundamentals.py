@@ -61,6 +61,19 @@ _REGION_SUFFIX: dict[str, str] = {
     "PT": ".LS",
 }
 
+# stockanalysis.com field names → our output keys (EU/UK fallback)
+_SA_FIELD_MAP: dict[str, str] = {
+    "P/E Ratio":       "pe_ratio",
+    "EPS":             "eps",
+    "Revenue Growth":  "revenue_growth_yoy",
+    "Net Margin":      "profit_margin",
+    "Market Cap":      "market_cap",
+    "Debt / Equity":   "debt_equity",
+    "Current Ratio":   "current_ratio",
+    "FCF":             "free_cash_flow",
+    "ROE":             "roe",
+}
+
 # Finviz field names → our output keys
 _FINVIZ_FIELD_MAP: dict[str, str] = {
     "P/E":          "pe_ratio",
@@ -205,6 +218,78 @@ def _get_region(symbol: str) -> str | None:
         return None
 
 
+def _normalize_eu_ticker(symbol: str) -> str:
+    """Normalize internal ticker to yfinance-compatible format for EU share classes.
+
+    Scandinavian exchanges use share-class suffixes that yfinance requires as
+    hyphenated uppercase:
+      ERICb   → ERIC-B   (Swedish/Danish B-shares, append .ST/.CO)
+      MAERSKa → MAERSK-A (Danish A-shares)
+      LATO_B  → LATO-B   (underscore variant)
+      VOLVb   → VOLV-B
+    Regular tickers (BNZL, CSCO) are returned unchanged.
+    """
+    if symbol.endswith("_B"):
+        return symbol[:-2] + "-B"
+    if symbol.endswith("_A"):
+        return symbol[:-2] + "-A"
+    if len(symbol) > 2 and symbol[-1] == "b" and symbol[-2].isupper():
+        return symbol[:-1] + "-B"
+    if len(symbol) > 2 and symbol[-1] == "a" and symbol[-2].isupper():
+        return symbol[:-1] + "-A"
+    return symbol
+
+
+def _stockanalysis_fallback(symbol: str, region: str | None) -> dict:
+    """Scrape stockanalysis.com for EU/UK symbols still missing key fundamentals.
+
+    Covers symbols where yfinance returns nothing (e.g. German small-caps,
+    Nordic tickers not in yfinance coverage). Uses the /stocks/{ticker}/ page.
+    """
+    import httpx
+    from bs4 import BeautifulSoup
+
+    # stockanalysis uses lowercase tickers and strips share-class suffixes
+    sa_ticker = symbol.lower().rstrip("ab").replace("_", "").replace("-", "")
+    url = f"https://stockanalysis.com/stocks/{sa_ticker}/"
+    try:
+        resp = httpx.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; CFD-Research/1.0)"},
+            timeout=8.0,
+            follow_redirects=True,
+        )
+        if resp.status_code != 200:
+            return {}
+    except Exception as exc:
+        logger.debug("stockanalysis.com request failed for %s: %s", symbol, exc)
+        return {}
+
+    soup = BeautifulSoup(resp.text, "lxml")
+    result: dict = {}
+
+    # Key stats are in <td> pairs — label then value
+    for row in soup.select("table tr, div[class*='snapshot'] tr"):
+        cells = row.find_all(["td", "th"])
+        if len(cells) >= 2:
+            label = cells[0].get_text(strip=True)
+            value = cells[1].get_text(strip=True).replace(",", "").replace("%", "")
+            out_key = _SA_FIELD_MAP.get(label)
+            if out_key and out_key in _NUMERIC_FIELDS:
+                parsed = _safe_float(value)
+                if parsed is not None:
+                    # Revenue growth and margins are percentages on SA
+                    if out_key in ("revenue_growth_yoy", "profit_margin", "roe"):
+                        parsed = parsed / 100.0
+                    result[out_key] = parsed
+            elif out_key:
+                result[out_key] = value
+
+    if result:
+        logger.debug("stockanalysis.com provided %s for %s", list(result.keys()), symbol)
+    return result
+
+
 def _needs_fallback(result: dict) -> bool:
     """Return True if key fundamental fields are missing."""
     return result.get("eps") is None or result.get("pe_ratio") is None
@@ -228,22 +313,32 @@ def fetch_fundamentals(symbol: str) -> dict:
     if _needs_fallback(result):
         region = _get_region(symbol)
 
-    # 2. EU/UK: try with exchange suffix when key fields missing
+    # 2. EU/UK: try with exchange suffix (+ share-class normalization) when key fields missing
     if _needs_fallback(result):
         suffix = _REGION_SUFFIX.get(region or "")
         if suffix:
-            yf_suffix = _yfinance_info(symbol + suffix)
+            normalized = _normalize_eu_ticker(symbol)
+            yf_suffix = _yfinance_info(normalized + suffix)
             for key, val in yf_suffix.items():
                 if result.get(key) is None and val is not None:
                     result[key] = val
             if yf_suffix:
-                logger.debug("Exchange suffix %s provided data for %s", suffix, symbol)
+                logger.debug("Exchange suffix %s%s provided data for %s",
+                             normalized, suffix, symbol)
 
     # 3. US: Finviz fallback when key fields still missing
     if _needs_fallback(result):
         if region == "US" or region is None:
             fv_data = _finviz_fallback(symbol)
             for key, val in fv_data.items():
+                if result.get(key) is None and val is not None:
+                    result[key] = val
+
+    # 4. EU/UK: stockanalysis.com for symbols still empty after yfinance
+    if _needs_fallback(result):
+        if region and region not in ("US",):
+            sa_data = _stockanalysis_fallback(symbol, region)
+            for key, val in sa_data.items():
                 if result.get(key) is None and val is not None:
                     result[key] = val
 
@@ -262,7 +357,7 @@ def main() -> None:
         print("Usage: fetch_fundamentals.py <SYMBOL>", file=sys.stderr)
         sys.exit(1)
 
-    symbol = sys.argv[1].upper()
+    symbol = sys.argv[1]  # preserve case — share-class suffixes (ERICb, VOLVb) are case-sensitive
     data = fetch_fundamentals(symbol)
     print(json.dumps(data, indent=2))
 
