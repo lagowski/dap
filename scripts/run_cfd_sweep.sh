@@ -92,20 +92,25 @@ EXIT_CODE=$?
 log "Sweep finished: exit=$EXIT_CODE"
 
 # Write completion back to training_jobs so the Orchestrator knows this machine is free.
-# JOB_ID is the integer training_jobs.id when set by the Orchestrator (confirmed via
-# container name pattern cfd-sweep-<id>). Falls back to local-<timestamp> for manual
-# runs where there is no DB row to update — the WHERE clause simply matches 0 rows.
+# Uses Python+psycopg (available on all Contabos) — psql client is not installed.
+# JOB_ID is the integer training_jobs.id when set by the Orchestrator. Falls back to
+# local-<timestamp> for manual runs — the WHERE clause simply matches 0 rows.
 if [ -n "${JOB_ID:-}" ] && [ -n "${DATABASE_URL:-}" ]; then
   if [ "$EXIT_CODE" -eq 0 ]; then
-    psql "$DATABASE_URL" -c \
-      "UPDATE training_jobs SET status='completed', updated_at=NOW() \
-       WHERE id='$JOB_ID' AND workload_type='cfd_sweep'" 2>/dev/null || true
+    python3 - <<EOF 2>/dev/null || true
+import psycopg, os
+with psycopg.connect(os.environ["DATABASE_URL"]) as c:
+    c.execute("UPDATE training_jobs SET status='completed', updated_at=NOW() WHERE id=%s AND workload_type='cfd_sweep'", (int("${JOB_ID}"),))
+    c.commit()
+EOF
     log "DB writeback: status=completed for job $JOB_ID"
   else
-    psql "$DATABASE_URL" -c \
-      "UPDATE training_jobs SET status='failed', \
-       error_message='sweep exit code $EXIT_CODE', updated_at=NOW() \
-       WHERE id='$JOB_ID' AND workload_type='cfd_sweep'" 2>/dev/null || true
+    python3 - <<EOF 2>/dev/null || true
+import psycopg, os
+with psycopg.connect(os.environ["DATABASE_URL"]) as c:
+    c.execute("UPDATE training_jobs SET status='failed', error_message=%s, updated_at=NOW() WHERE id=%s AND workload_type='cfd_sweep'", ("sweep exit code ${EXIT_CODE}", int("${JOB_ID}")))
+    c.commit()
+EOF
     log "DB writeback: status=failed (exit=$EXIT_CODE) for job $JOB_ID"
   fi
 fi
