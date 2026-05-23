@@ -63,7 +63,7 @@ def _clean_claude_output(raw: str) -> str:
     return "\n".join(lines).strip()
 
 
-def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
+def load_todays_buys(conn: psycopg.Connection) -> tuple[list[dict], int]:
     """Return top candidates from the MOST RECENT sweep for Claude second-pass review.
 
     CLAUDE_REVIEW_MODE controls selection:
@@ -84,9 +84,19 @@ def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
         )
         latest = cur.fetchone()[0]
         if not latest:
-            return []
+            return [], 0
 
         if review_mode == "top_n":
+            # Count total qualifying rows before applying cap
+            cur.execute(
+                """SELECT COUNT(*) FROM cfd_research_runs
+                   WHERE run_date = CURRENT_DATE
+                     AND claude_decision IS NULL
+                     AND created_at >= %s - INTERVAL '90 minutes'""",
+                (latest,),
+            )
+            total_count = cur.fetchone()[0]
+
             # Route top N by score to Claude — works even when no symbol reaches BUY threshold
             cur.execute(
                 """SELECT id, symbol, strategy, score,
@@ -101,6 +111,17 @@ def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
                 (latest, min(top_n, MAX_SYMBOLS)),
             )
         else:
+            # Count total qualifying BUY rows before applying cap
+            cur.execute(
+                """SELECT COUNT(*) FROM cfd_research_runs
+                   WHERE run_date = CURRENT_DATE
+                     AND decision = 'BUY'
+                     AND claude_decision IS NULL
+                     AND created_at >= %s - INTERVAL '90 minutes'""",
+                (latest,),
+            )
+            total_count = cur.fetchone()[0]
+
             # Original: BUY-only mode
             cur.execute(
                 """SELECT id, symbol, strategy, score,
@@ -116,7 +137,11 @@ def load_todays_buys(conn: psycopg.Connection) -> list[dict]:
                 (latest, MAX_SYMBOLS),
             )
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        if total_count > len(rows):
+            logger.info("Cap: reviewing %d of %d qualifying signals (MAX_SYMBOLS=%d)",
+                        len(rows), total_count, MAX_SYMBOLS)
+        return rows, total_count
 
 
 def build_claude_prompt(run: dict, all_buys: list[dict]) -> str:
@@ -268,7 +293,7 @@ def score_emoji(s: float) -> str:
 
 def main() -> None:
     with psycopg.connect(DATABASE_URL) as conn:
-        buys = load_todays_buys(conn)
+        buys, total_available = load_todays_buys(conn)
 
     if not buys:
         logger.info("No BUY decisions today or all already analysed by Claude")
@@ -300,6 +325,8 @@ def main() -> None:
 
     reviewed = len(results)
     error_suffix = f" ({errors} errored)" if errors else ""
+    cap_note = (f" (reviewed top {len(buys)} of {total_available} signals — cap)"
+                if total_available > len(buys) else "")
 
     if not results:
         return
@@ -311,12 +338,13 @@ def main() -> None:
         send_telegram(
             f"🤖 Claude reviewed {reviewed}/{attempted} Gemma4 BUY signal"
             f"{'s' if reviewed != 1 else ''}{error_suffix} — 0 confirmed. No action today."
+            f"{cap_note}"
         )
         logger.info("Claude: 0/%d signals confirmed as BUY", reviewed)
         return
 
     # Only show confirmed BUYs
-    lines = [f"🤖 Claude confirmed BUYs — {date.today()} ({len(confirmed)}/{reviewed} signals{error_suffix})\n"]
+    lines = [f"🤖 Claude confirmed BUYs — {date.today()} ({len(confirmed)}/{reviewed} signals{error_suffix}){cap_note}\n"]
     for run, r in sorted(confirmed, key=lambda x: x[1].get("score", 0), reverse=True):
         sym    = run["symbol"]
         g_sc   = run["score"]
