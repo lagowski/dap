@@ -107,8 +107,20 @@ async def snapshot_prices(conn: psycopg.Connection) -> int:
 # News item extraction from today's research runs
 # ---------------------------------------------------------------------------
 
+# Global RSS sources injected into every symbol's raw_inputs — not symbol-specific,
+# so they must not be stored in cfd_news_items (would make every symbol appear to
+# have news coverage and inflate the cfd_news_items sentiment signal).
+_GLOBAL_SOURCES = {"marketwatch", "macro_context"}
+
+
 def extract_news_items(conn: psycopg.Connection) -> int:
-    """Normalise Finnhub articles from raw_inputs into cfd_news_items."""
+    """Persist per-symbol news articles from raw_inputs into cfd_news_items.
+
+    Skips global RSS sources (MarketWatch top-stories, macro calendar) that are
+    injected into every symbol's prompt — only symbol-specific articles (Yahoo,
+    Finnhub, Benzinga, SeekingAlpha, etc.) are stored so that the cfd_news_items
+    table reflects genuine per-symbol coverage.
+    """
     with conn.cursor() as cur:
         cur.execute(
             """SELECT id, symbol, raw_inputs->'news' as news_arr
@@ -130,6 +142,8 @@ def extract_news_items(conn: psycopg.Connection) -> int:
                 source    = article.get("source", "finnhub")
                 pub_raw   = article.get("datetime_utc") or article.get("datetime")
                 if not url:
+                    continue
+                if source.lower() in _GLOBAL_SOURCES:
                     continue
                 try:
                     cur.execute(

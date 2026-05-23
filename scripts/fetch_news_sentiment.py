@@ -35,9 +35,13 @@ WINDOW_DAYS = int(os.getenv("NEWS_SENTIMENT_WINDOW_DAYS", "7"))
 MIN_SIGNALS = int(os.getenv("NEWS_SENTIMENT_MIN_SIGNALS", "1"))
 
 # Source weights — must sum to 1.0
-_W_REDDIT = 0.60
-_W_NEWS   = 0.30
-_W_EVENTS = 0.10
+# cfd_news_items covers per-symbol Yahoo/Benzinga/Finnhub headlines extracted
+# from yesterday's sweep. Acts as a media-attention proxy: if any article exists,
+# score defaults to neutral (0.5) — presence beats absence of data.
+_W_REDDIT   = 0.55
+_W_NEWS     = 0.25
+_W_EVENTS   = 0.10
+_W_CFD_NEWS = 0.10
 
 
 def _reddit_sentiment(
@@ -69,6 +73,9 @@ def _news_sentiment(
     """Word-boundary scan of news_articles.title."""
     pattern = f"\\m{symbol}\\M"
     try:
+        # Savepoint guards against UndefinedTable (news_articles may not exist in this DB)
+        # without aborting the outer transaction and silencing subsequent queries.
+        cur.execute("SAVEPOINT _news_sentiment")
         cur.execute(
             """SELECT AVG(sentiment_score), COUNT(*)
                FROM news_articles
@@ -78,10 +85,45 @@ def _news_sentiment(
             (str(window_days), pattern),
         )
         row = cur.fetchone()
+        cur.execute("RELEASE SAVEPOINT _news_sentiment")
         if row and row[1] and int(row[1]) >= MIN_SIGNALS:
             return float(row[0]), int(row[1])
     except Exception as exc:
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT _news_sentiment")
+        except Exception:
+            pass
         logger.debug("news_articles query failed for %s: %s", symbol, exc)
+    return None, 0
+
+
+def _cfd_news_sentiment(
+    cur: psycopg.Cursor,
+    symbol: str,
+    window_days: int,
+) -> tuple[float | None, int]:
+    """Media-attention proxy from cfd_news_items (previous sweep's per-symbol archive).
+
+    Per-symbol articles (Yahoo, Benzinga, Finnhub, SeekingAlpha) are extracted into
+    cfd_news_items after each sweep.  Global sources (MarketWatch) are excluded at
+    extraction time so every match here is genuinely symbol-specific.
+
+    No per-article sentiment exists so presence maps to neutral (0.5) — better than
+    the 0.0 default for symbols with zero reddit/news_articles matches.
+    """
+    try:
+        cur.execute(
+            """SELECT COUNT(*) FROM cfd_news_items
+               WHERE symbol = %s
+                 AND fetched_at > NOW() - (%s || ' days')::INTERVAL""",
+            (symbol, str(window_days)),
+        )
+        row = cur.fetchone()
+        count = int(row[0]) if row else 0
+        if count >= 1:
+            return 0.5, count
+    except Exception as exc:
+        logger.debug("cfd_news_items query failed for %s: %s", symbol, exc)
     return None, 0
 
 
@@ -151,11 +193,12 @@ def fetch_news_sentiment(
                 r_score, r_count = _reddit_sentiment(cur, sym, window_days)
                 n_score, n_count = _news_sentiment(cur, sym, window_days)
                 e_score, e_count = _market_event_sentiment(cur, sym, window_days)
+                c_score, c_count = _cfd_news_sentiment(cur, sym, window_days)
     except Exception as exc:
         logger.warning("DB sentiment query failed for %s: %s", sym, exc)
         return {"symbol": sym, "score": None, "window_days": window_days, "articles": 0, "source": "db_error"}
 
-    total = r_count + n_count + e_count
+    total = r_count + n_count + e_count + c_count
     if total == 0:
         return {"symbol": sym, "score": None, "window_days": window_days, "articles": 0, "source": "no_data"}
 
@@ -163,6 +206,7 @@ def fetch_news_sentiment(
     r_norm = (r_score + 1.0) / 2.0 if r_score is not None else None
     n_norm = (n_score + 1.0) / 2.0 if n_score is not None else None
     e_norm = e_score                 if e_score is not None else None  # already 0-1
+    c_norm = c_score                 if c_score is not None else None  # 0.5 neutral proxy
 
     # Weighted blend — only include sources that have data
     weighted_sum = 0.0
@@ -176,6 +220,9 @@ def fetch_news_sentiment(
     if e_norm is not None:
         weighted_sum += e_norm * _W_EVENTS
         weight_total += _W_EVENTS
+    if c_norm is not None:
+        weighted_sum += c_norm * _W_CFD_NEWS
+        weight_total += _W_CFD_NEWS
 
     final = weighted_sum / weight_total if weight_total > 0 else 0.5
     final = max(0.0, min(1.0, final))
@@ -193,6 +240,8 @@ def fetch_news_sentiment(
             "news_score":     round(n_norm, 4) if n_norm is not None else None,
             "market_events":  e_count,
             "event_score":    round(e_norm, 4) if e_norm is not None else None,
+            "cfd_news_items": c_count,
+            "cfd_news_score": round(c_norm, 4) if c_norm is not None else None,
         },
     }
 
