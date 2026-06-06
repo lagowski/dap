@@ -39,7 +39,7 @@ dev-dependencies = [
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-src = ["apps", "packages"]
+src = ["apps", "packages", "src"]
 
 [tool.ruff.lint]
 select = [
@@ -135,4 +135,5 @@ python_files = ["test_*.py", "*_test.py"]
 # --strict-markers: catches typos in @pytest.mark.foo (only registered markers allowed)
 # --import-mode=importlib: recommended for new projects (avoids sys.path hacks)
 addopts = "-q --strict-markers --import-mode=importlib"
+pythonpath = ["src"]
 
