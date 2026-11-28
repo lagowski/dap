@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] — 2026-11-29
+
+### Added
+- **`dap mcp` (#1046, #1069)** — a stdio MCP server that exposes DAP
+  pipelines to an agent CLI as tools (`list_pipelines`,
+  `describe_pipeline`, `run_pipeline`, `run_status`, `approve_gate`,
+  `reject_gate`), against a running engine or, with `--headless`, a
+  throwaway in-process one. Security model: `run_pipeline` takes only the
+  `pipeline_id` of a pipeline a human already imported (never a bundle
+  path), `approve_gate` exists only with `--allow-approve`, ids are
+  validated as slugs, and every result and error goes through the engine's
+  redaction.
+
+### Changed
+- AI review gate workflow synced from the maintainers' gate canon (#1075).
+
+### Docs
+- `dap mcp`: a `--pipeline` bundle is trusted code and runs with the
+  server's environment (#1076).
+- README delivery section updated (#1074).
+
 ## [0.4.1] — 2026-11-28
 
 ### Fixed
