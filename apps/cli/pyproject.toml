@@ -1,6 +1,6 @@
 [project]
 name = "dap-cli"
-version = "0.4.1"
+version = "0.4.2"
 description = "DAP CLI launcher (dap init / start / stop / status)"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -16,6 +16,7 @@ dependencies = [
     "uvicorn[standard]>=0.52.1",
     "psutil>=6.1.0",
     "httpx>=0.27.2",
+    "mcp>=2.3,<3",
 ]
 
 [project.urls]
