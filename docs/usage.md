@@ -157,6 +157,19 @@ claude mcp add dap --env DAP_AUTH_TOKEN=<token> -- dap mcp
 claude mcp add dap -- dap mcp --headless --pipeline ./pipelines/review.pipeline-bundle.json
 ```
 
+> [!WARNING]
+> **A `--pipeline` bundle is trusted code.** The bundle you pass with
+> `--headless --pipeline <bundle>` is chosen by you when the server starts, and `dap mcp` trusts
+> it. It may use any runtime (`bash`, `claude_code`, `codex`, `python-func`, `http` and the rest),
+> and it runs in-process with the MCP server's environment, secrets included. Only pass a bundle
+> you would run yourself, and never a file an agent can write: an agent that can edit the bundle
+> (or a `python-func` package next to it) can run any code with your secrets the next time the
+> server starts.
+>
+> This is also why `run_pipeline` takes only a `pipeline_id`. An earlier design let the model pass
+> a `bundle_path`; it was removed because a model-supplied bundle is code execution, whatever
+> checks sit in front of it. A call that still sends `bundle_path` is refused.
+
 The model chooses every tool argument, so it never chooses which code runs:
 
 - **The model cannot name a pipeline file.** A bundle is code: a `python-func` callable, a `bash`
