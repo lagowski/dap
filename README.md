@@ -215,6 +215,20 @@ its exact prompt, output, tokens and cost. From a terminal, `dap project run`, `
 - [docs/pipelines.md](docs/pipelines.md): retry loops, workspace diff state, fallback chains.
 - [docs/projects.md](docs/projects.md): projects and the `dap project` workflow.
 
+### Use pipelines as tools for an agent CLI
+
+`dap mcp` is a stdio MCP server (shipped in v0.4.2) that lets an agent CLI list, describe and run the
+pipelines you already imported, against a running engine or, with `--headless`, a throwaway in-process one.
+
+```bash
+claude mcp add dap --env DAP_AUTH_TOKEN=<token> -- dap mcp
+claude mcp add dap -- dap mcp --headless --pipeline ./pipelines/review.pipeline-bundle.json
+```
+
+A `--pipeline` bundle is trusted code that runs with the server's environment: pass only bundles you
+would run yourself, never a file an agent can write. Details and the security model are in
+[docs/usage.md](docs/usage.md).
+
 ### Use the review council in your repo
 
 DAP's Code Review Council runs scoped AI reviewers (security, correctness and others) on a pull request,
