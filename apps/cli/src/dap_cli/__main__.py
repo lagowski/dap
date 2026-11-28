@@ -118,16 +118,16 @@ def cmd_mcp(
     token: str | None = typer.Option(
         None, "--token", help="Engine API token (without --headless)", envvar="DAP_AUTH_TOKEN"
     ),
-    allow_bundle_path: str | None = typer.Option(
+    pipeline: list[Path] | None = typer.Option(  # noqa: B008  (typer's idiom)
         None,
-        "--allow-bundle-path",
+        "--pipeline",
         help=(
-            "Let run_pipeline read bundle files inside DIR (off by default). Their "
-            "python-func callables must live in DIR too, and run in this process: DIR "
-            "must be trusted and NOT writable by the model. Bundled agents may use "
-            "only the python-func, api-call and http runtimes"
+            "With --headless: import this *.pipeline-bundle.json into the engine at start "
+            "(repeatable). The model can run it by id but never names a file: a bundle is code"
         ),
-        metavar="DIR",
+        metavar="BUNDLE",
+        exists=True,
+        dir_okay=False,
     ),
     allow_approve: bool = typer.Option(
         False,
@@ -138,16 +138,16 @@ def cmd_mcp(
     """Serve DAP pipelines as MCP tools over stdio (for Claude Code, Cursor, ...)."""
     from dap_cli.commands.mcp import mcp_command  # noqa: PLC0415  (mcp + engine imports are heavy)
 
-    bundle_root = Path(allow_bundle_path).expanduser() if allow_bundle_path else None
-    if bundle_root is not None and not bundle_root.is_dir():
+    if pipeline and not headless:
         raise typer.BadParameter(
-            f"{allow_bundle_path} is not a directory", param_hint="--allow-bundle-path"
+            "needs --headless (on a running engine, import the bundle in the dashboard)",
+            param_hint="--pipeline",
         )
     mcp_command(
         headless=headless,
         engine=engine,
         token=token,
-        allow_bundle_path=bundle_root,
+        pipelines=pipeline or [],
         allow_approve=allow_approve,
     )
 

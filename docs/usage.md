@@ -141,7 +141,7 @@ auditable job to a pipeline instead of improvising it.
 | --- | --- |
 | `list_pipelines` | The pipelines on the engine: id, name, description, version |
 | `describe_pipeline` | One pipeline's nodes (agent, runtime, inputs, outputs), edges, gates, and the state keys a run needs |
-| `run_pipeline` | Start a run from a `pipeline_id` or, with `--allow-bundle-path`, a `bundle_path` (imported first), with an optional `initial_state`; returns the run id |
+| `run_pipeline` | Start a run of a pipeline already on the engine, by `pipeline_id`, with an optional `initial_state`; returns the run id |
 | `run_status` | The run's `final_status`, the gate it waits at (`paused_at_node`), per-node statuses, cost, and state |
 | `approve_gate` | Approve a human-approval gate; the run continues. Only with `--allow-approve` |
 | `reject_gate` | Reject a human-approval gate; the run is aborted |
@@ -152,24 +152,24 @@ Register it with Claude Code:
 # Against a running engine (dap start), with an API token from the dashboard:
 claude mcp add dap --env DAP_AUTH_TOKEN=<token> -- dap mcp
 
-# Or with no engine at all: a throwaway in-process engine that lives as long as the server
-claude mcp add dap -- dap mcp --headless --allow-bundle-path ./pipelines
+# Or with no engine at all: a throwaway in-process engine that lives as long as the server,
+# loaded with the pipelines you name (--pipeline is repeatable)
+claude mcp add dap -- dap mcp --headless --pipeline ./pipelines/review.pipeline-bundle.json
 ```
 
-The model chooses every tool argument, so two capabilities are off unless you turn them on:
+The model chooses every tool argument, so it never chooses which code runs:
 
-- `--allow-bundle-path DIR`: `run_pipeline` may read bundle files, and only files that resolve
-  inside `DIR`. With `--headless` the bundle's directory goes on the server's import path, so a
-  bundle can run Python code in a process that holds your environment. Every python-func
-  `callable_path` in the bundle must name a module in a `.py` file inside `DIR`. A callable such as
-  `os:system`, or a module that resolves (symlinks followed) outside `DIR`, is refused. `DIR` limits
-  where code comes from, not what that code does: it must hold only code you trust, and it must
-  **not be writable by the model** (not your working tree, if the agent can edit files there).
-  Every agent bundled in the file must use one of the runtimes `python-func`, `api-call` or
-  `http`. A bundled agent on any other runtime (`bash`, `claude-code`, `codex`, `aider`,
-  `gemini-cli`, `agent`, ...) would run local code with the server's environment, so the bundle is
-  refused with an error naming the agent and its runtime. Pipelines already in the engine, run by
-  `pipeline_id`, are not restricted.
+- **The model cannot name a pipeline file.** A bundle is code: a `python-func` callable, a `bash`
+  command, an agent CLI runtime, an `http` agent that sends any credential anywhere. All of it runs
+  with the server's environment, secrets included, so a model-supplied bundle is code execution,
+  whatever checks sit in front of it. `run_pipeline` therefore takes only the `pipeline_id` of a
+  pipeline a human put on the engine: imported in the dashboard, or named with `--pipeline` when
+  the server starts. A call that carries any argument a tool does not declare (`bundle_path`
+  included) is refused, not ignored.
+- `--pipeline BUNDLE` (only with `--headless`): import this bundle into the in-process engine at
+  start; repeatable. Its directory goes on the server's import path, so a `python-func` package next
+  to it is importable, as with `dap pipeline run --headless`. You choose the file; the model only
+  runs it by id.
 - `--allow-approve`: registers `approve_gate`. Without it the agent can start runs and reject a
   gate, but a human-approval gate is approved by a human (dashboard or API), not by the agent that
   started the run.
@@ -180,8 +180,7 @@ before a request is made.
 Without `--headless` the server uses the engine at `--engine` (default `http://localhost:7333`, or
 `DAP_ENGINE_URL`) and authenticates with `--token` / `DAP_AUTH_TOKEN`, like `dap pipeline run`.
 With `--headless` nothing is written to the working directory and every run is lost when the
-server stops; a `python-func` package next to a bundle passed as `bundle_path` is importable, as
-with `dap pipeline run --headless`.
+server stops.
 
 Tool results and error messages go through the engine's secret redaction: the value (4
 characters or more) of any environment variable of the server process (except plain ones such as

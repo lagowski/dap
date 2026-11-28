@@ -5,7 +5,7 @@ calls these tools over stdin/stdout:
 
 - ``list_pipelines``: the pipelines on the engine.
 - ``describe_pipeline``: one pipeline's nodes, edges, gates and inputs.
-- ``run_pipeline``: start a run from a pipeline id or a bundle file; returns the run id.
+- ``run_pipeline``: start a run of a pipeline already on the engine; returns the run id.
 - ``run_status``: a run's status, per-node statuses and state.
 - ``approve_gate`` (only with ``--allow-approve``) / ``reject_gate``: decide a
   human-approval gate.
@@ -13,20 +13,20 @@ calls these tools over stdin/stdout:
 The server talks to a running engine (``--engine`` / ``DAP_ENGINE_URL`` and
 ``--token`` / ``DAP_AUTH_TOKEN``, as ``dap pipeline run`` does) or, with
 ``--headless``, to a throwaway in-process engine that lives as long as the
-server. Every tool result and error message goes through the engine's
-redaction (:func:`dap_engine.redaction.redact`): the value of any environment
-variable of this process, and the API token, come back as ``[REDACTED:<NAME>]``.
+server, loaded with the bundles the human names with ``--pipeline``. Every
+tool result and error message goes through the engine's redaction
+(:func:`dap_engine.redaction.redact`): the value of any environment variable of
+this process, and the API token, come back as ``[REDACTED:<NAME>]``.
 Agent prompt templates are never returned.
 
 The server is driven by a model, so it trusts none of its arguments:
 
-- ``bundle_path`` is refused unless ``--allow-bundle-path DIR`` is given, and the
-  file must resolve inside ``DIR``. Only then does its directory go on
-  ``sys.path`` (headless python-func packages), since that runs code in a
-  process that holds the environment's secrets. Every python-func
-  ``callable_path`` in the bundle must name a module in a ``.py`` file inside
-  ``DIR`` (``os:system`` is refused). ``DIR`` itself must be trusted and not
-  writable by the model: the code in it runs.
+- The model can never pick a pipeline file. A bundle is code (python-func
+  callables, bash commands, agent runtimes that run in this process with its
+  secrets), so ``run_pipeline`` takes only the ``pipeline_id`` of a pipeline a
+  human already imported: into the engine, or with ``--pipeline`` at server
+  start. Any argument a tool does not declare, ``bundle_path`` included, is
+  refused rather than ignored.
 - ``approve_gate`` exists only with ``--allow-approve``: without it the agent
   cannot approve its own human gate.
 - Ids are validated as slugs before they go into an engine URL, so ``../agents``
@@ -39,12 +39,9 @@ import contextlib
 import json
 import os
 import re
-import sys
 import threading
-from collections.abc import Iterator, Mapping
-from importlib.machinery import FrozenImporter
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import httpx
@@ -62,9 +59,6 @@ _NOT_SECRET_VALUES = frozenset({"true", "false", "none", "null", "yes", "no", "o
 # A pipeline, run or node id: a UUID or a slug. No "/", no ".", so an id cannot
 # leave the route it is put into.
 _ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
-# Runtimes a --allow-bundle-path bundle may use: python-func (its callables are
-# confined to DIR) and api-call / http, which run no local code.
-BUNDLE_RUNTIMES = ("python-func", "api-call", "http")
 
 # Variables whose values are not secrets and are routinely part of legitimate
 # results (paths). Everything else in the environment is scrubbed.
@@ -148,59 +142,6 @@ def _id(value: str, what: str) -> str:
     return value
 
 
-def _callable_paths(node: Any) -> Iterator[Any]:
-    """Every ``callable_path`` value anywhere in a bundle payload."""
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key == "callable_path":
-                yield value
-            else:
-                yield from _callable_paths(value)
-    elif isinstance(node, list):
-        for value in node:
-            yield from _callable_paths(value)
-
-
-def _loaded_locations(module: ModuleType) -> list[str]:
-    file = getattr(module, "__file__", None)
-    return [file] if file else list(getattr(module, "__path__", []))
-
-
-def _module_inside(module_path: str, base: Path, root: Path) -> bool:
-    """Whether ``import_module(module_path)`` would load a ``.py`` file inside
-    ``root`` once the bundle's directory ``base`` is first on ``sys.path``.
-
-    Found on the filesystem, never imported. Refused: a builtin or frozen module
-    (they win over ``sys.path``), a module already loaded from elsewhere, a file
-    that resolves (symlinks followed) outside ``root``."""
-    parts = module_path.split(".")
-    if not module_path or not all(part.isidentifier() for part in parts):
-        return False
-    top = parts[0]
-    if top in sys.builtin_module_names or FrozenImporter.find_spec(top) is not None:
-        return False
-    for i in range(len(parts)):
-        loaded = sys.modules.get(".".join(parts[: i + 1]))
-        if loaded is not None:
-            locations = _loaded_locations(loaded)
-            if not locations or not all(
-                Path(loc).resolve().is_relative_to(root) for loc in locations
-            ):
-                return False
-    # Regular packages only: a namespace package loses to a regular package of the
-    # same name further down sys.path.
-    *packages, leaf = parts
-    current = base
-    for package in packages:
-        current = current / package
-        if not (current / "__init__.py").is_file():
-            return False
-    for candidate in (current / f"{leaf}.py", current / leaf / "__init__.py"):
-        if candidate.is_file():
-            return candidate.resolve().is_relative_to(root)
-    return False
-
-
 class _LockedClient:
     """Serialise engine calls: tools run in worker threads, the clients are not
     meant for concurrent use."""
@@ -221,17 +162,8 @@ class _LockedClient:
 class DapTools:
     """The tool implementations, independent of the MCP transport."""
 
-    def __init__(
-        self,
-        client: _EngineClient,
-        *,
-        stack: contextlib.ExitStack,
-        bundle_root: Path | None = None,
-    ) -> None:
+    def __init__(self, client: _EngineClient) -> None:
         self._client = client
-        self._stack = stack
-        self._bundle_root = bundle_root.expanduser().resolve() if bundle_root else None
-        self._paths: set[Path] = set()
 
     def list_pipelines(self) -> dict[str, Any]:
         page = _check(self._client.get("/pipelines?limit=500"), "pipeline list")
@@ -287,25 +219,9 @@ class DapTools:
         }
 
     def run_pipeline(
-        self,
-        pipeline_id: str | None = None,
-        bundle_path: str | None = None,
-        initial_state: dict[str, Any] | None = None,
+        self, pipeline_id: str, initial_state: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        if bool(pipeline_id) == bool(bundle_path):
-            raise _RunError("pass exactly one of pipeline_id or bundle_path")
-        if bundle_path:
-            bundle = self._allowed_bundle(bundle_path)
-            try:
-                payload = json.loads(bundle.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise _RunError(f"cannot read bundle {bundle}: {exc}") from exc
-            self._check_runtimes(payload)
-            self._check_callables(payload, bundle.parent)
-            self._import_path(bundle)
-            pipeline = _check(self._client.post("/pipelines/import", json=payload), "bundle import")
-            pipeline_id = str(pipeline["id"])
-        pipeline_id = _id(str(pipeline_id), "pipeline_id")
+        pipeline_id = _id(pipeline_id, "pipeline_id")
         run = _check(
             self._client.post(
                 "/runs", json={"pipeline_id": pipeline_id, "initial_state": initial_state or {}}
@@ -348,59 +264,6 @@ class DapTools:
                 f"(status {run.get('final_status')}, paused at {run.get('paused_at_node')!r})"
             )
         return run_id, node_id
-
-    def _allowed_bundle(self, bundle_path: str) -> Path:
-        """The resolved bundle file, only inside ``--allow-bundle-path``."""
-        if self._bundle_root is None:
-            raise _RunError(
-                "bundle_path is disabled: start the server with --allow-bundle-path DIR "
-                "to run bundle files from DIR, or pass a pipeline_id"
-            )
-        bundle = Path(bundle_path).expanduser().resolve()
-        if not bundle.is_relative_to(self._bundle_root):
-            raise _RunError(f"bundle_path must be inside {self._bundle_root}")
-        return bundle
-
-    def _check_runtimes(self, payload: Any) -> None:
-        """Refuse a bundle with an agent whose runtime runs local code other than
-        a confined python-func (bash, claude-code, codex, aider, gemini-cli, ...):
-        headless, it would run in this process's environment, secrets included."""
-        agents = payload.get("bundled_agents") if isinstance(payload, dict) else None
-        if agents is None:
-            return
-        if not isinstance(agents, dict):
-            raise _RunError("bundled_agents must be an object of agent id to agent")
-        for agent_id, agent in agents.items():
-            runtime = agent.get("runtime_id") if isinstance(agent, dict) else None
-            if runtime not in BUNDLE_RUNTIMES:
-                raise _RunError(
-                    f"bundled agent {agent_id!r} uses runtime {runtime!r}: a bundle_path "
-                    f"bundle may only use the runtimes {', '.join(BUNDLE_RUNTIMES)}"
-                )
-
-    def _check_callables(self, payload: Any, base: Path) -> None:
-        """Refuse a bundle whose python-func ``callable_path`` would import a module
-        from outside ``--allow-bundle-path``: confining where the bundle is read
-        from means nothing if it may run ``os:system``."""
-        root = self._bundle_root
-        if root is None:  # only reached through _allowed_bundle
-            raise _RunError("bundle_path is disabled")
-        for callable_path in _callable_paths(payload):
-            module = callable_path.rsplit(":", 1)[0] if isinstance(callable_path, str) else ""
-            if not _module_inside(module, base, root):
-                raise _RunError(
-                    f"callable_path {callable_path!r} must name a module in a .py file "
-                    f"inside {self._bundle_root}"
-                )
-
-    def _import_path(self, bundle: Path) -> None:
-        """Headless: let a python-func package next to the bundle import, for the
-        server's lifetime (the run executes after this call returns). Harmless
-        against a remote engine, which imports nothing in this process."""
-        parent = bundle.resolve().parent
-        if parent not in self._paths:
-            self._paths.add(parent)
-            self._stack.enter_context(_bundle_dir_on_path(bundle))
 
 
 def build_server(tools: DapTools, redactor: Redactor, *, allow_approve: bool = False) -> Any:
@@ -447,14 +310,12 @@ def build_server(tools: DapTools, redactor: Redactor, *, allow_approve: bool = F
 
     @server.tool()
     def run_pipeline(
-        pipeline_id: str | None = None,
-        bundle_path: str | None = None,
-        initial_state: dict[str, Any] | None = None,
+        pipeline_id: str, initial_state: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Start a run of a pipeline (by id) or of a *.pipeline-bundle.json file (imported
-        first). initial_state is e.g. {"extensions": {"name": "Ada"}}. Returns the run id;
+        """Start a run of a pipeline already on the engine (an id from list_pipelines).
+        initial_state is e.g. {"extensions": {"name": "Ada"}}. Returns the run id;
         follow it with run_status."""
-        return guarded(lambda: tools.run_pipeline(pipeline_id, bundle_path, initial_state))
+        return guarded(lambda: tools.run_pipeline(pipeline_id, initial_state))
 
     @server.tool()
     def run_status(run_id: str) -> dict[str, Any]:
@@ -474,7 +335,40 @@ def build_server(tools: DapTools, redactor: Redactor, *, allow_approve: bool = F
         """Reject the human-approval gate node_id of a paused run; the run is aborted."""
         return guarded(lambda: tools.reject_gate(run_id, node_id))
 
+    _forbid_unknown_arguments(server)
     return server
+
+
+def _forbid_unknown_arguments(server: Any) -> None:
+    """Refuse a tool call that carries an argument the tool does not declare.
+
+    The SDK ignores unknown arguments by default, so a ``bundle_path`` sent to
+    ``run_pipeline`` would be dropped silently and the call would go ahead.
+    Each tool's argument model becomes a subclass with ``extra="forbid"``, and
+    its advertised schema says ``additionalProperties: false``. The SDK has no
+    public hook for this: fail closed if its internals ever move."""
+    manager = getattr(server, "_tool_manager", None)
+    if manager is None:
+        raise RuntimeError("mcp SDK changed: cannot forbid unknown tool arguments")
+    for tool in manager.list_tools():
+        model = tool.fn_metadata.arg_model
+        tool.fn_metadata.arg_model = type(
+            model.__name__,
+            (model,),
+            {"model_config": {**model.model_config, "extra": "forbid"}},
+        )
+        tool.parameters["additionalProperties"] = False
+
+
+def _read_bundles(bundles: Sequence[Path]) -> list[tuple[Path, Any]]:
+    """The ``--pipeline`` bundles, parsed, before any engine starts."""
+    loaded = []
+    for bundle in bundles:
+        try:
+            loaded.append((bundle, json.loads(bundle.read_text(encoding="utf-8"))))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise _RunError(f"cannot read --pipeline {bundle}: {exc}") from exc
+    return loaded
 
 
 @contextlib.contextmanager
@@ -484,13 +378,23 @@ def _engine_client(
     engine: str,
     token: str | None,
     redactor: Redactor,
+    pipelines: Sequence[Path] = (),
     transport: httpx.BaseTransport | None = None,
-) -> Iterator[tuple[_EngineClient, contextlib.ExitStack]]:
+) -> Iterator[_EngineClient]:
+    """The engine client. Headless, the engine is in-process and the human's
+    ``--pipeline`` bundles are imported into it first, with their directories on
+    ``sys.path`` so their python-func packages import, as ``dap pipeline run
+    --headless`` does."""
+    if pipelines and not headless:
+        raise _RunError("--pipeline needs --headless: import into a running engine instead")
+    bundles = _read_bundles(pipelines)
     with contextlib.ExitStack() as stack:
         client: _EngineClient
         if headless:
             from dap_cli.bootstrap import headless_engine  # noqa: PLC0415
 
+            for bundle, _ in bundles:
+                stack.enter_context(_bundle_dir_on_path(bundle))
             test_client = stack.enter_context(headless_engine())
             redactor.add("HEADLESS_AUTH", test_client.headers.get("Authorization", ""))
             client = test_client
@@ -499,7 +403,9 @@ def _engine_client(
             client = stack.enter_context(
                 httpx.Client(base_url=engine, headers=headers, transport=transport)
             )
-        yield _LockedClient(client), stack
+        for bundle, payload in bundles:
+            _check(client.post("/pipelines/import", json=payload), f"import of {bundle}")
+        yield _LockedClient(client)
 
 
 def mcp_command(
@@ -507,14 +413,12 @@ def mcp_command(
     headless: bool,
     engine: str,
     token: str | None,
-    allow_bundle_path: Path | None = None,
+    pipelines: Sequence[Path] = (),
     allow_approve: bool = False,
 ) -> None:
     """Serve the DAP tools over stdio until the client closes the connection."""
     redactor = Redactor(collect_secrets(os.environ, token))
-    with _engine_client(headless=headless, engine=engine, token=token, redactor=redactor) as (
-        client,
-        stack,
-    ):
-        tools = DapTools(client, stack=stack, bundle_root=allow_bundle_path)
-        build_server(tools, redactor, allow_approve=allow_approve).run("stdio")
+    with _engine_client(
+        headless=headless, engine=engine, token=token, redactor=redactor, pipelines=pipelines
+    ) as client:
+        build_server(DapTools(client), redactor, allow_approve=allow_approve).run("stdio")
