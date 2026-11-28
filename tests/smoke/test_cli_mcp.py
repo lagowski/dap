@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import re
 import secrets
 import subprocess
 import sys
@@ -206,16 +208,26 @@ async def test_without_pipeline_the_headless_engine_is_empty(cwd: Path) -> None:
 
 
 def test_pipeline_without_headless_is_refused(cwd: Path) -> None:
+    # CI sets GITHUB_ACTIONS / FORCE_COLOR, which makes Typer's Rich error panel
+    # emit ANSI codes and wrap at 80 columns; ask for plain, wide output.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"FORCE_COLOR", "PY_COLORS", "GITHUB_ACTIONS", "TTY_COMPATIBLE"}
+    }
+    env.update({"NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "200"})
     done = subprocess.run(
         [sys.executable, "-m", "dap_cli", "mcp", "--pipeline", str(EXAMPLE_BUNDLE)],
         cwd=cwd,
+        env=env,
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     )
-    assert done.returncode == 2, done.stderr
-    assert "--headless" in done.stderr, done.stderr
+    stderr = re.sub(r"\x1b\[[0-9;]*m", "", done.stderr)
+    assert done.returncode == 2, stderr
+    assert "--headless" in stderr, stderr
 
 
 async def test_approve_gate_is_absent_without_allow_approve(cwd: Path) -> None:
