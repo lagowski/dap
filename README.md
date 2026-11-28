@@ -215,6 +215,21 @@ its exact prompt, output, tokens and cost. From a terminal, `dap project run`, `
 - [docs/pipelines.md](docs/pipelines.md): retry loops, workspace diff state, fallback chains.
 - [docs/projects.md](docs/projects.md): projects and the `dap project` workflow.
 
+### Pipelines as tools for an agent CLI
+
+`dap mcp` is a stdio [MCP](https://modelcontextprotocol.io) server that lets Claude Code,
+Cursor and other agent CLIs list, describe, run and check DAP pipelines
+(`list_pipelines`, `describe_pipeline`, `run_pipeline`, `run_status`, `reject_gate`).
+It runs only pipelines a human already imported, and every result goes through the
+engine's secret redaction. `approve_gate` is offered only with `--allow-approve`.
+
+```bash
+claude mcp add dap --env DAP_AUTH_TOKEN=<token> -- dap mcp                 # a running engine
+claude mcp add dap -- dap mcp --headless --pipeline ./my.pipeline-bundle.json   # throwaway in-process engine
+```
+
+Setup and options: [docs/usage.md](docs/usage.md).
+
 ### Use the review council in your repo
 
 DAP's Code Review Council runs scoped AI reviewers (security, correctness and others) on a pull request,
