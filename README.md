@@ -199,7 +199,8 @@ two more bash) and wires them into a 5-node DAG
 live run view shows each node's status, prompt, output and cost as it runs.
 
 Other bundles in [`examples/pipelines/`](examples/pipelines/): `github-read-issue-comment`
-(the `github` runtime), `tester-coder-retry` (retry loops), `team-collaboration` and
+(the `github` runtime), `agent-issue-triage` (an `agent` node: an LLM tool loop whose only
+tool is `github`), `tester-coder-retry` (retry loops), `team-collaboration` and
 `cortex-github-issue`. Everything stays editable from the dashboard once it's imported.
 
 ### Agents, pipelines and logs
