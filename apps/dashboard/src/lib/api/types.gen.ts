@@ -589,6 +589,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/pipelines/generate/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Pipeline Prompt
+         * @description Is this prompt worth a generation? The operator's check callable decides.
+         *
+         *     Returns the callable's object verbatim (``viable``, ``rule_id``, ``reason``,
+         *     ``missing``, ``would_need``, ``decided_by``, ``catalog_version``). Never runs
+         *     the generator. 503 = not configured, 502 = the callable failed, 504 = it took
+         *     longer than 3 s.
+         */
+        post: operations["check_pipeline_prompt_pipelines_generate_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pipelines/generate/examples": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Pipeline Prompt Examples
+         * @description ``n`` example prompts (the box's chips); cached for 10 min per ``n``.
+         */
+        get: operations["list_pipeline_prompt_examples_pipelines_generate_examples_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pipelines/generate/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Pipeline Prompt Rules
+         * @description The rules a prompt must meet (the box's rules popup); cached for 10 min.
+         */
+        get: operations["list_pipeline_prompt_rules_pipelines_generate_rules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/pipelines/import": {
         parameters: {
             query?: never;
@@ -2608,6 +2673,17 @@ export interface components {
             detail: string | {
                 [key: string]: string;
             };
+        };
+        /**
+         * GenerateCheckRequest
+         * @description Body of ``POST /pipelines/generate/check``.
+         */
+        GenerateCheckRequest: {
+            /**
+             * Prompt
+             * @description The prompt the box is about to generate from.
+             */
+            prompt: string;
         };
         /**
          * GeneratePipelineRequest
@@ -4962,6 +5038,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_pipeline_prompt_pipelines_generate_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerateCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_pipeline_prompt_examples_pipelines_generate_examples_get: {
+        parameters: {
+            query?: {
+                n?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_pipeline_prompt_rules_pipelines_generate_rules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown[];
                 };
             };
         };
