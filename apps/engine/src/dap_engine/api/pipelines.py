@@ -21,10 +21,13 @@ from dap_engine.api.pipeline_bundles import (
     materialise_pipeline_import,
 )
 from dap_engine.api.pipeline_generator import (
+    EXAMPLES_MAX,
+    GenerateCheckRequest,
     GeneratedPipeline,
     GeneratePipelineRequest,
     PipelineGeneratorError,
     PipelineGeneratorStatus,
+    PromptBox,
     run_generator,
 )
 from dap_engine.api.run_callable_preflight import inspect_pipeline_callables
@@ -347,6 +350,75 @@ def generate_pipeline(
     except Exception:
         logger.exception("audit-log write failed for generated pipeline %s", generated.name)
     return generated
+
+
+def _prompt_box(request: Request) -> PromptBox:
+    """The app's :class:`PromptBox`, built on first use so imports stay lazy."""
+    box: PromptBox | None = getattr(request.app.state, "prompt_box", None)
+    if box is None:
+        server = request.app.state.config.server
+        box = PromptBox(
+            check=server.pipeline_generator_check,
+            rules=server.pipeline_generator_rules,
+            examples=server.pipeline_generator_examples,
+        )
+        request.app.state.prompt_box = box
+    return box
+
+
+@router.post("/generate/check")
+def check_pipeline_prompt(
+    payload: GenerateCheckRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+    user: UserORM = Depends(current_active_user),
+) -> dict[str, Any]:
+    """Is this prompt worth a generation? The operator's check callable decides.
+
+    Returns the callable's object verbatim (``viable``, ``rule_id``, ``reason``,
+    ``missing``, ``would_need``, ``decided_by``, ``catalog_version``). Never runs
+    the generator. 503 = not configured, 502 = the callable failed, 504 = it took
+    longer than 3 s.
+    """
+    try:
+        verdict = _prompt_box(request).check(payload.prompt)
+    except PipelineGeneratorError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    try:
+        record_audit_event(
+            session,
+            user_id=user.id,
+            event_type="pipeline.generate_checked",
+            event_data={"viable": verdict.get("viable"), "rule_id": verdict.get("rule_id")},
+        )
+    except Exception:
+        logger.exception("audit-log write failed for prompt-box check")
+    return verdict
+
+
+@router.get("/generate/rules")
+def list_pipeline_prompt_rules(
+    request: Request,
+    _user: UserORM = Depends(current_active_user),
+) -> list[Any]:
+    """The rules a prompt must meet (the box's rules popup); cached for 10 min."""
+    try:
+        return _prompt_box(request).rules()
+    except PipelineGeneratorError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.get("/generate/examples")
+def list_pipeline_prompt_examples(
+    request: Request,
+    n: int = Query(default=3, ge=1, le=EXAMPLES_MAX),
+    _user: UserORM = Depends(current_active_user),
+) -> list[Any]:
+    """``n`` example prompts (the box's chips); cached for 10 min per ``n``."""
+    try:
+        return _prompt_box(request).examples(n)
+    except PipelineGeneratorError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.get("/{pipeline_id}", response_model=Pipeline)
