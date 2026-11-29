@@ -241,6 +241,12 @@ one replica. Every engine, auth, provider and CLI variable with its default is i
 [docs/configuration.md](docs/configuration.md); [docs/self-hosting.md](docs/self-hosting.md)
 explains the production settings.
 
+The optional prompt box behind `POST /pipelines/generate` has three helper routes:
+`POST /pipelines/generate/check`, `GET /pipelines/generate/rules` and
+`GET /pipelines/generate/examples`. Each calls a function you name in `module:function` form with
+`DAP_PIPELINE_GENERATOR_CHECK`, `DAP_PIPELINE_GENERATOR_RULES` and `DAP_PIPELINE_GENERATOR_EXAMPLES`;
+a route answers 503 while its variable is unset (see [`.env.example`](.env.example)).
+
 ## Repository layout
 
 ```
