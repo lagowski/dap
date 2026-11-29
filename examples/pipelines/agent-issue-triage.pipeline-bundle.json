@@ -1,0 +1,62 @@
+{
+  "schema_version": "pipeline-export/1",
+  "comment": "One agent-runtime node whose only tool is the github runtime: the model reads an issue and posts one triage comment on it (#813). Start a run with initial_state {\"repo\": \"owner/name\", \"branch\": \"main\", \"extensions\": {\"issue_number\": 42}}. Needs ANTHROPIC_API_KEY for the model and GH_TOKEN for the tool, set as engine, instance or project env vars; never put a key in this file. The tool's input_schema lets the model call only read_issue and comment.",
+  "bundled_agents": {
+    "tpl_agent_triage": {
+      "name": "Agent: triage an issue",
+      "role": "post_check",
+      "runtime_id": "agent",
+      "runtime_config": {
+        "provider": "anthropic",
+        "model_id": "claude-haiku-4-5",
+        "system_prompt": "You triage GitHub issues. Use the github tool: read the issue first, then post exactly one comment on it that summarises the request in two sentences and suggests one type: label. Then answer with the comment you posted.",
+        "tools": [
+          {
+            "runtime_id": "github",
+            "description": "Read a GitHub issue (op read_issue) or comment on it (op comment).",
+            "config": {"token_env": "GH_TOKEN"},
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "op": {"type": "string", "enum": ["read_issue", "comment"]},
+                "repo": {"type": "string", "description": "owner/name"},
+                "issue": {"type": "integer"},
+                "body": {"type": "string", "description": "The comment text (op comment)"}
+              },
+              "required": ["op", "repo", "issue"],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "max_turns": 6,
+        "budget_usd": 0.5
+      },
+      "prompt_template": "<agent_prompt version=\"1\">\n  <role>{{ role }}</role>\n  <task>Triage issue #{{ extensions.issue_number }} in the repository {{ repo }}.</task>\n</agent_prompt>",
+      "input_schema": [],
+      "output_schema": [],
+      "constraints": [],
+      "budget_limit_usd": null,
+      "timeout_ms": 120000
+    }
+  },
+  "pipeline": {
+    "name": "Agent: triage an issue",
+    "description": "A single agent node runs an LLM tool loop with the github runtime as its tool: it reads an issue and comments on it. The model picks the calls; the tool's input schema bounds what it may call (#813).",
+    "schema_version": "langgraph/1.0",
+    "state_schema_ref": "PipelineState.v1",
+    "entry_point": "triage",
+    "nodes": [
+      {"id": "triage", "agent_id": "tpl_agent_triage", "position": {"x": 0, "y": 0}}
+    ],
+    "edges": [
+      {"id": "e1", "source": "__start__", "target": "triage"},
+      {"id": "e2", "source": "triage", "target": "__end__"}
+    ],
+    "defaults": {
+      "max_attempts": 1,
+      "budget_limit_usd": 0,
+      "approval_required_nodes": [],
+      "requires_terminal_final_status": false
+    }
+  }
+}

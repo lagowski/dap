@@ -54,8 +54,9 @@ endpoints as ``api-call``); since slice 3a, ``gemini`` (Google Gen AI SDK
 function calling, key from ``GEMINI_API_KEY``). Each provider is a small
 *dialect* that builds the request, parses tool calls and appends tool results
 in its own wire shape; the loop, the tool dispatch and the bounds are shared.
-The dashboard tools panel, the #785 audit trail, docs and the example bundle
-follow.
+Docs: ``docs/runtimes.md`` (``agent``); example bundle:
+``examples/pipelines/agent-issue-triage.pipeline-bundle.json``. The dashboard
+tools panel and the #785 audit trail follow.
 """
 
 from __future__ import annotations

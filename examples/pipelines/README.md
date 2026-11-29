@@ -58,6 +58,29 @@ every run would end `failed` even though both nodes succeeded. See
 
 Every op, its params and outputs: [`docs/runtimes.md` → `github`](../../docs/runtimes.md#github-github-operations-as-nodes-920-921).
 
+### `agent-issue-triage.pipeline-bundle.json`
+
+The same job done by a model instead of by fixed nodes: one `agent` node runs
+an LLM tool loop whose only tool is the `github` runtime. The model reads the
+issue, posts one triage comment, and ends with the comment it posted.
+
+```
+__start__ → triage (agent, tool: github) → __end__
+```
+
+The prompt names `{{ repo }}` and `{{ extensions.issue_number }}`; the model
+passes them to the tool itself. The tool entry's `input_schema` allows only
+`op: read_issue` and `op: comment` (no branches, PRs or merges), and the loop is
+bounded by `max_turns: 6` and `budget_usd: 0.5`.
+
+**Run it** with the same initial state as the bundle above.
+
+**Prerequisites:** `ANTHROPIC_API_KEY` for the model and `GH_TOKEN` for the
+tool, set the same way as above. To use another provider, change `provider`
+(`openai`, `openrouter`, `gemini`) and `model_id`.
+
+How the loop, the tools and the bounds work: [`docs/runtimes.md` → `agent`](../../docs/runtimes.md#agent-an-llm-tool-loop-over-other-runtimes-813).
+
 ### `tester-coder-retry.pipeline-bundle.json`
 
 A retry-driven **tester → coder** loop (#811). The coder works on a git branch;
