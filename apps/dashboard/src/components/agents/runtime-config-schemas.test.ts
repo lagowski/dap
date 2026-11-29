@@ -5,6 +5,7 @@ import {
   RUNTIME_SCHEMAS,
   defaultRuntimeConfig,
   pruneRuntimeConfig,
+  validateRuntimeConfig,
 } from "./runtime-config-schemas";
 
 // #922: the CLI code runtimes share a declarative git workspace config.
@@ -164,5 +165,79 @@ describe("github runtime (#920)", () => {
       api_url: "https://ghe.example.com/api/v3",
     };
     expect(pruneRuntimeConfig("github", config)).toEqual(config);
+  });
+});
+
+describe("agent runtime (#813)", () => {
+  const schema = RUNTIME_SCHEMAS.agent;
+  const ag = (key: string) => schema?.fields.find((f) => f.key === key);
+  const valid = {
+    provider: "anthropic",
+    model_id: "claude-haiku-4-5",
+    system_prompt: "You are a code-review agent.",
+    max_turns: 20,
+    budget_usd: 5,
+    tools: [
+      {
+        runtime_id: "github",
+        description: "Read/comment GitHub issues and PRs",
+        config: { repo: "owner/name" },
+      },
+      { runtime_id: "http", input_schema: { type: "object", properties: {} } },
+    ],
+  };
+
+  it("declares the keys the adapter reads", () => {
+    expect(schema).toBeDefined();
+    expect(schema?.runtime_id).toBe("agent");
+    expect(schema?.fields.map((f) => f.key)).toEqual(
+      expect.arrayContaining([
+        "provider",
+        "model_id",
+        "system_prompt",
+        "max_turns",
+        "budget_usd",
+        "tools",
+      ]),
+    );
+  });
+
+  it("offers exactly the adapter's providers and requires a model", () => {
+    expect(ag("provider")?.kind).toBe("select");
+    expect(ag("provider")?.options?.map((o) => o.value).sort()).toEqual(
+      ["anthropic", "gemini", "openai", "openrouter"],
+    );
+    expect(ag("model_id")?.required).toBe(true);
+    expect(ag("max_turns")?.kind).toBe("number");
+    expect(ag("budget_usd")?.kind).toBe("number");
+    expect(ag("tools")?.kind).toBe("json");
+  });
+
+  it("accepts a valid config and keeps every key on submit", () => {
+    expect(validateRuntimeConfig("agent", valid)).toEqual([]);
+    expect(pruneRuntimeConfig("agent", valid)).toEqual(valid);
+  });
+
+  it("rejects tools that are not a list", () => {
+    const errors = validateRuntimeConfig("agent", {
+      ...valid,
+      tools: { runtime_id: "github" },
+    });
+    expect(errors.map((e) => e.key)).toEqual(["tools"]);
+  });
+
+  it.each([
+    [{ description: "no id" }],
+    [{ runtime_id: "" }],
+    [{ runtime_id: "   " }],
+    [{ runtime_id: 42 }],
+    ["github"],
+    [null],
+  ])("rejects a tools entry without a non-empty runtime_id: %j", (entry) => {
+    const errors = validateRuntimeConfig("agent", {
+      ...valid,
+      tools: [{ runtime_id: "github" }, entry],
+    });
+    expect(errors.map((e) => e.key)).toEqual(["tools"]);
   });
 });

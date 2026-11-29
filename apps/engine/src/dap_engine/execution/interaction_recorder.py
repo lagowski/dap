@@ -16,6 +16,11 @@ Design:
   caps each side at :data:`DEFAULT_MAX_BYTES_PER_SIDE` bytes (defaults
   to 64 KB); when a side is truncated, ``extra`` carries the original
   byte count so audit users can see how much was dropped.
+- Tool calls of an ``agent`` node (``result.structured["tool_calls"]``:
+  turn, tool, input, success) go to ``extra["tool_calls"]``, every string
+  redacted the same way, then capped at the same per-side byte limit by
+  dropping whole trailing entries (``tool_calls_truncated_from_bytes``
+  marks a cut) (#813).
 - Config flag is read from ``DAP_INTERACTION_LOG_ENABLED`` (mirrors the
   assistant-path :class:`~dap_engine.config.InteractionLogConfig`
   default of ``True``). Env-var-read keeps this module callable from
@@ -25,6 +30,7 @@ Design:
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from typing import Any
@@ -112,6 +118,15 @@ def record_node_interaction(
     if resp_original_bytes is not None:
         extra["response_truncated_from_bytes"] = resp_original_bytes
 
+    raw_calls = (result.structured or {}).get("tool_calls")
+    if isinstance(raw_calls, list):
+        calls, calls_original_bytes = _redact_and_cap_tool_calls(
+            raw_calls, known_secrets, max_bytes_per_side
+        )
+        extra["tool_calls"] = calls
+        if calls_original_bytes is not None:
+            extra["tool_calls_truncated_from_bytes"] = calls_original_bytes
+
     record_interaction(
         session,
         user_id=None,
@@ -147,6 +162,50 @@ def _redact_and_truncate(
         f"{head}\n[TRUNCATED — original was {len(encoded)} bytes]",
         len(encoded),
     )
+
+
+def _redact_and_cap_tool_calls(
+    calls: list[Any],
+    known_secrets: Mapping[str, str],
+    max_bytes: int,
+) -> tuple[list[Any], int | None]:
+    """Redact every string in the agent's ``tool_calls`` entries, then keep
+    whole entries, in order, while their JSON form fits in ``max_bytes``.
+
+    Redaction runs first, on the full list, so no cut can leave part of a
+    secret behind. Returns ``(kept, original_bytes)``; ``original_bytes``
+    (the redacted list's JSON size) is ``None`` when nothing was dropped.
+    """
+    # The JSON round-trip turns non-JSON values (tuples, objects) into the
+    # shapes the JSON column will store, so the size measured is the size kept.
+    normalized = json.loads(json.dumps(calls, default=str))
+    redacted = [_redact_value(entry, known_secrets) for entry in normalized]
+    total = len(json.dumps(redacted).encode("utf-8"))
+    if total <= max_bytes:
+        return redacted, None
+    kept: list[Any] = []
+    size = 2  # the enclosing "[]"
+    for entry in redacted:
+        entry_size = len(json.dumps(entry).encode("utf-8")) + (2 if kept else 0)  # ", "
+        if size + entry_size > max_bytes:
+            break
+        kept.append(entry)
+        size += entry_size
+    return kept, total
+
+
+def _redact_value(value: Any, known_secrets: Mapping[str, str]) -> Any:
+    """Apply :func:`redact` to every string (keys included) in a JSON value."""
+    if isinstance(value, str):
+        return redact(value, known_secrets=known_secrets)
+    if isinstance(value, list):
+        return [_redact_value(item, known_secrets) for item in value]
+    if isinstance(value, dict):
+        return {
+            redact(str(k), known_secrets=known_secrets): _redact_value(v, known_secrets)
+            for k, v in value.items()
+        }
+    return value
 
 
 def _safe_utf8_head(data: bytes, max_bytes: int) -> str:
