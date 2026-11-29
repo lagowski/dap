@@ -168,6 +168,13 @@ class ServerConfig:
     # off and ``POST /pipelines/generate`` answers 503.
     pipeline_generator_command: list[str] | None = None
     pipeline_generator_timeout_seconds: float = 600.0
+    # Prompt-box helpers (#1083): ``module:function`` references to the
+    # operator's viability check, rules list and example prompts (cortex:
+    # ``cortex.pipelines.box:check`` / ``:rules`` / ``:examples``). ``None``
+    # → ``/pipelines/generate/{check,rules,examples}`` answer 503.
+    pipeline_generator_check: str | None = None
+    pipeline_generator_rules: str | None = None
+    pipeline_generator_examples: str | None = None
 
 
 @dataclass
@@ -321,6 +328,9 @@ _FLAT_TO_NESTED: dict[str, tuple[str, str]] = {
     "dry_run_budget_usd": ("server", "dry_run_budget_usd"),
     "pipeline_generator_command": ("server", "pipeline_generator_command"),
     "pipeline_generator_timeout_seconds": ("server", "pipeline_generator_timeout_seconds"),
+    "pipeline_generator_check": ("server", "pipeline_generator_check"),
+    "pipeline_generator_rules": ("server", "pipeline_generator_rules"),
+    "pipeline_generator_examples": ("server", "pipeline_generator_examples"),
     # AuthConfig
     "auth_jwt_secret": ("auth", "jwt_secret"),
     "auth_access_ttl_seconds": ("auth", "access_ttl_seconds"),
@@ -395,6 +405,9 @@ class EngineConfigKwargs(TypedDict, total=False):
     dry_run_budget_usd: NotRequired[float]
     pipeline_generator_command: NotRequired[list[str] | None]
     pipeline_generator_timeout_seconds: NotRequired[float]
+    pipeline_generator_check: NotRequired[str | None]
+    pipeline_generator_rules: NotRequired[str | None]
+    pipeline_generator_examples: NotRequired[str | None]
     auth_jwt_secret: NotRequired[str | None]
     auth_access_ttl_seconds: NotRequired[int]
     auth_log_reset_tokens: NotRequired[bool]

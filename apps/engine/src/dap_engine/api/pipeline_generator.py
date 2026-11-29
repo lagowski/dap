@@ -17,10 +17,16 @@ existing ``POST /pipelines/import``, so every import rule (DAG validation,
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import subprocess
-from typing import Any
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -122,3 +128,130 @@ def run_generator(command: list[str] | None, prompt: str, timeout_s: float) -> G
         nodes = len(parsed.pipeline.nodes)
     logger.info("generated pipeline %r (%d nodes)", name, nodes)
     return GeneratedPipeline(name=name, nodes=nodes, bundle=bundle)
+
+
+# ---------------------------------------------------------------------------
+# Prompt-box helpers: viability check, rules popup, example chips (#1083).
+#
+# The logic lives outside DAP (cortex: ``cortex.pipelines.box:check`` /
+# ``:rules`` / ``:examples``). The operator names each callable in the
+# ``module:function`` form python-func nodes already use; the engine imports
+# it lazily, once, and returns its result verbatim.
+# ---------------------------------------------------------------------------
+
+BOX_CALL_TIMEOUT_SECONDS = 3.0
+BOX_LIST_CACHE_SECONDS = 600.0
+EXAMPLES_MAX = 25
+
+# Shared pool so a hung callable cannot hold a request past its timeout. A
+# timed-out call keeps its worker thread until it returns; the pool bounds that.
+_BOX_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dap-prompt-box")
+
+
+class GenerateCheckRequest(BaseModel):
+    """Body of ``POST /pipelines/generate/check``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(
+        min_length=1,
+        max_length=PROMPT_MAX_CHARS,
+        description="The prompt the box is about to generate from.",
+    )
+
+
+def _import_callable(ref: str) -> Callable[..., Any]:
+    module_path, sep, attr = ref.partition(":")
+    if not sep or not module_path or not attr:
+        raise PipelineGeneratorError(
+            502, f"invalid callable reference {ref!r} (want module:function)"
+        )
+    try:
+        fn = getattr(importlib.import_module(module_path), attr)
+    except Exception as exc:
+        raise PipelineGeneratorError(
+            502, f"could not import {ref!r}: {type(exc).__name__}: {exc}"
+        ) from exc
+    if not callable(fn):
+        raise PipelineGeneratorError(502, f"{ref!r} is not callable")
+    return cast("Callable[..., Any]", fn)
+
+
+class PromptBox:
+    """Resolves and calls the operator's box callables; one instance per app."""
+
+    def __init__(
+        self,
+        *,
+        check: str | None,
+        rules: str | None,
+        examples: str | None,
+        timeout_s: float = BOX_CALL_TIMEOUT_SECONDS,
+        cache_s: float = BOX_LIST_CACHE_SECONDS,
+    ) -> None:
+        self._refs = {"check": check, "rules": rules, "examples": examples}
+        self._timeout_s = timeout_s
+        self._cache_s = cache_s
+        self._fns: dict[str, Callable[..., Any]] = {}
+        self._cache: dict[tuple[Any, ...], tuple[float, list[Any]]] = {}
+        self._lock = threading.Lock()
+
+    def _fn(self, kind: str) -> Callable[..., Any]:
+        ref = self._refs[kind]
+        if not ref:
+            raise PipelineGeneratorError(
+                503,
+                f"prompt-box {kind} not configured on this engine "
+                f"(set DAP_PIPELINE_GENERATOR_{kind.upper()})",
+            )
+        with self._lock:
+            fn = self._fns.get(kind)
+            if fn is None:
+                fn = _import_callable(ref)
+                self._fns[kind] = fn
+        return fn
+
+    def _call(self, kind: str, *args: Any) -> Any:
+        fn = self._fn(kind)
+        future = _BOX_EXECUTOR.submit(fn, *args)
+        try:
+            return future.result(timeout=self._timeout_s)
+        except FutureTimeout as exc:
+            raise PipelineGeneratorError(
+                504, f"prompt-box {kind} timed out after {self._timeout_s:g}s"
+            ) from exc
+        except Exception as exc:
+            logger.warning("prompt-box %s raised %s: %s", kind, type(exc).__name__, exc)
+            raise PipelineGeneratorError(
+                502, f"prompt-box {kind} failed: {type(exc).__name__}"
+            ) from exc
+
+    def check(self, prompt: str) -> dict[str, Any]:
+        result = self._call("check", prompt)
+        if not isinstance(result, dict):
+            raise PipelineGeneratorError(
+                502, f"prompt-box check returned {type(result).__name__}, not an object"
+            )
+        return result
+
+    def _cached_list(self, kind: str, *args: Any) -> list[Any]:
+        key = (kind, *args)
+        now = time.monotonic()
+        with self._lock:
+            hit = self._cache.get(key)
+        if hit is not None and now - hit[0] < self._cache_s:
+            return hit[1]
+        result = self._call(kind, *args)
+        if not isinstance(result, list):
+            raise PipelineGeneratorError(
+                502, f"prompt-box {kind} returned {type(result).__name__}, not a list"
+            )
+        with self._lock:
+            self._cache[key] = (now, result)
+        return result
+
+    def rules(self) -> list[Any]:
+        return self._cached_list("rules")
+
+    def examples(self, n: int) -> list[Any]:
+        return self._cached_list("examples", n)

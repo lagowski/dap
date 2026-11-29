@@ -89,6 +89,8 @@ AuditEventType = Literal[
     "pipeline.imported_from_url",
     # Prompt-box generation (cortex#1774 S5): who asked for a generated bundle.
     "pipeline.generated",
+    # Prompt-box viability check (#1083): verdict only, never the prompt.
+    "pipeline.generate_checked",
     "project.created",
     "project.updated",
     "project.archived",
