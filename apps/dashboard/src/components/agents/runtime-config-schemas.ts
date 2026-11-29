@@ -41,6 +41,11 @@ export interface RuntimeField {
    * Used by api-call to gate `base_url` on `provider === "openai-compat"`.
    */
   visible?: (config: Record<string, unknown>) => boolean;
+  /**
+   * Shape check for a set value (skipped when empty). Returns an error
+   * message, or null when the value is fine. Used by agent to check `tools`.
+   */
+  validate?: (value: unknown) => string | null;
 }
 
 export interface RuntimeConfigSchema {
@@ -82,6 +87,32 @@ const forOps =
   (...ops: string[]) =>
   (config: Record<string, unknown>): boolean =>
     ops.includes(String(config.op ?? "read_issue"));
+
+/** agent runtime (#813): providers the adapter's SUPPORTED_PROVIDERS accepts. */
+const AGENT_PROVIDERS: RuntimeFieldOption[] = [
+  { value: "anthropic", label: "Anthropic (Claude)" },
+  { value: "openai", label: "OpenAI" },
+  { value: "openrouter", label: "OpenRouter" },
+  { value: "gemini", label: "Google Gemini" },
+];
+
+/**
+ * Mirrors the adapter's ``_prepare_tools``: ``tools`` is a list and every
+ * entry is an object with a non-empty string ``runtime_id``.
+ */
+const validateAgentTools = (value: unknown): string | null => {
+  if (!Array.isArray(value)) return "Tools must be a JSON list";
+  for (const [i, entry] of value.entries()) {
+    const id =
+      entry !== null && typeof entry === "object" && !Array.isArray(entry)
+        ? (entry as Record<string, unknown>).runtime_id
+        : undefined;
+    if (typeof id !== "string" || id.trim() === "") {
+      return `Tools entry ${i + 1} needs a non-empty runtime_id`;
+    }
+  }
+  return null;
+};
 
 const hasBranch = (config: Record<string, unknown>): boolean =>
   typeof config.branch === "string" && config.branch.trim() !== "";
@@ -281,6 +312,60 @@ export const RUNTIME_SCHEMAS: Record<string, RuntimeConfigSchema> = {
         kind: "text",
         description:
           "Optional. Prepended to the rendered XML in the system message.",
+      },
+    ],
+  },
+
+  agent: {
+    runtime_id: "agent",
+    fields: [
+      {
+        key: "provider",
+        label: "Provider",
+        kind: "select",
+        required: true,
+        default: "anthropic",
+        options: AGENT_PROVIDERS,
+        description:
+          "Model provider for the tool-use loop. Each provider reads its own env var for the API key.",
+      },
+      {
+        key: "model_id",
+        label: "Model ID",
+        kind: "text",
+        required: true,
+        placeholder: "claude-haiku-4-5",
+        description: "Required. Provider-specific model identifier.",
+      },
+      {
+        key: "system_prompt",
+        label: "System prompt",
+        kind: "text",
+        placeholder: "You are a code-review agent.",
+        description: "Optional. Sent as the system message on every turn.",
+      },
+      {
+        key: "max_turns",
+        label: "Max turns",
+        kind: "number",
+        default: 20,
+        description: "Positive int. The run halts when the model is still asking for tools after this many turns.",
+      },
+      {
+        key: "budget_usd",
+        label: "Budget (USD)",
+        kind: "number",
+        description: "Optional positive number. The run halts once its spend reaches it.",
+      },
+      {
+        key: "tools",
+        label: "Tools",
+        kind: "json",
+        default: [],
+        placeholder: '[{"runtime_id": "github", "description": "Read GitHub issues", "config": {"repo": "owner/name"}}]',
+        description:
+          "JSON list of tools, each another DAP runtime: {runtime_id, description, config?, input_schema?}. config is the tool's static base config; input_schema limits what the model may set.",
+        validate: validateAgentTools,
       },
     ],
   },
@@ -736,11 +821,15 @@ export function validateRuntimeConfig(
   for (const field of schema.fields) {
     const visible = field.visible ? field.visible(config) : true;
     if (!visible) continue;
-    if (!field.required) continue;
     const value = config[field.key];
     if (value === undefined || value === null || value === "") {
-      errors.push({ key: field.key, message: `${field.label} is required` });
+      if (field.required) {
+        errors.push({ key: field.key, message: `${field.label} is required` });
+      }
+      continue;
     }
+    const message = field.validate?.(value);
+    if (message) errors.push({ key: field.key, message });
   }
   return errors;
 }

@@ -11,6 +11,7 @@ the persistence layer's own list/purge coverage.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -244,3 +245,159 @@ def test_truncates_on_utf8_boundary_when_multibyte_at_cap_edge(session: Session)
     # Round-trip must succeed (ORM already decoded it; assert no lone surrogates)
     assert isinstance(row.redacted_response, str)
     assert "[TRUNCATED" in row.redacted_response
+
+
+# ---------------------------------------------------------------------------
+# Agent tool calls (#813 round 5) — structured["tool_calls"] lands in extra
+# ---------------------------------------------------------------------------
+
+
+def _record_with_tool_calls(
+    session: Session,
+    tool_calls: object,
+    *,
+    known_secrets: dict[str, str] | None = None,
+    max_bytes_per_side: int = DEFAULT_MAX_BYTES_PER_SIDE,
+) -> None:
+    result = RuntimeResult(
+        success=True,
+        output="final answer",
+        tokens_used=7,
+        duration_ms=10,
+        structured={"turns": 2, "tool_calls": tool_calls},
+    )
+    record_node_interaction(
+        session,
+        run_id="run-1",
+        node_id="node-a",
+        execution_id="exec-1",
+        runtime_id="agent",
+        adapter_kind="api",
+        prompt_xml="triage the issue",
+        result=result,
+        known_secrets=known_secrets or {},
+        provider="anthropic",
+        model="claude-opus-4-7",
+        max_bytes_per_side=max_bytes_per_side,
+    )
+    session.commit()
+
+
+def test_agent_tool_calls_are_stored_in_extra(session: Session) -> None:
+    calls = [
+        {
+            "turn": 1,
+            "tool": "github",
+            "input": {"action": "read_issue", "number": 5},
+            "success": True,
+        },
+        {
+            "turn": 2,
+            "tool": "github",
+            "input": {"action": "comment", "body": "hi"},
+            "success": False,
+        },
+    ]
+    _record_with_tool_calls(session, calls)
+
+    rows, _ = list_interactions(session, offset=0, limit=10, surface="node")
+    extra = rows[0].extra
+    assert extra is not None
+    assert extra["tool_calls"] == calls
+    assert "tool_calls_truncated_from_bytes" not in extra
+
+
+def test_secret_in_tool_input_never_reaches_the_stored_row(session: Session) -> None:
+    secret = "sk-verylongsecretvalue-1234567890"
+    calls = [
+        {
+            "turn": 1,
+            "tool": "github",
+            "input": {"action": "comment", "body": f"token is {secret}", "nested": [secret]},
+            "success": True,
+        }
+    ]
+    _record_with_tool_calls(session, calls, known_secrets={"OPENAI_API_KEY": secret})
+
+    rows, _ = list_interactions(session, offset=0, limit=10, surface="node")
+    extra = rows[0].extra
+    assert extra is not None
+    assert secret not in json.dumps(extra)
+    stored = extra["tool_calls"][0]
+    assert stored["input"]["body"] == "token is [REDACTED:OPENAI_API_KEY]"
+    assert stored["input"]["nested"] == ["[REDACTED:OPENAI_API_KEY]"]
+    assert stored["tool"] == "github" and stored["turn"] == 1 and stored["success"] is True
+
+
+def test_pattern_layer_scrubs_unknown_secret_in_tool_input(session: Session) -> None:
+    key = "sk-proj-abcdefghijklmnopqrstuvwxyz1234"
+    calls = [{"turn": 1, "tool": "bash", "input": {"cmd": f"echo {key}"}, "success": True}]
+    _record_with_tool_calls(session, calls)
+
+    rows, _ = list_interactions(session, offset=0, limit=10, surface="node")
+    extra = rows[0].extra
+    assert extra is not None
+    assert key not in json.dumps(extra)
+    assert "[REDACTED:OPENAI_KEY]" in extra["tool_calls"][0]["input"]["cmd"]
+
+
+def test_tool_calls_over_the_cap_are_cut_with_a_marker(session: Session) -> None:
+    cap = 2048
+    calls = [
+        {"turn": i, "tool": "github", "input": {"body": "x" * 300}, "success": True}
+        for i in range(1, 21)
+    ]
+    original = len(json.dumps(calls).encode("utf-8"))
+    _record_with_tool_calls(session, calls, max_bytes_per_side=cap)
+
+    rows, _ = list_interactions(session, offset=0, limit=10, surface="node")
+    extra = rows[0].extra
+    assert extra is not None
+    kept = extra["tool_calls"]
+    assert 0 < len(kept) < len(calls)
+    assert kept == calls[: len(kept)]  # whole entries, in order
+    assert len(json.dumps(kept).encode("utf-8")) <= cap
+    assert extra["tool_calls_truncated_from_bytes"] == original
+
+
+def test_redaction_happens_before_the_cut(session: Session) -> None:
+    # The secret straddles where a raw-text cut would land; redacting first
+    # means no partial secret can survive in a kept entry.
+    secret = "s" * 40
+    calls = [{"turn": 1, "tool": "t", "input": {"v": secret}, "success": True}] * 10
+    _record_with_tool_calls(
+        session, calls, known_secrets={"MY_TOKEN": secret}, max_bytes_per_side=300
+    )
+
+    rows, _ = list_interactions(session, offset=0, limit=10, surface="node")
+    extra = rows[0].extra
+    assert extra is not None
+    assert "ssssssssss" not in json.dumps(extra)
+    assert extra["tool_calls"]
+    assert "tool_calls_truncated_from_bytes" in extra
+
+
+@pytest.mark.parametrize("structured", [None, {}, {"turns": 1}, {"tool_calls": "nope"}])
+def test_nodes_without_a_tool_calls_list_store_no_tool_calls_key(
+    session: Session, structured: dict[str, object] | None
+) -> None:
+    result = RuntimeResult(
+        success=True, output="r", tokens_used=1, duration_ms=1, structured=structured
+    )
+    record_node_interaction(
+        session,
+        run_id="run-1",
+        node_id="node-a",
+        execution_id="exec-1",
+        runtime_id="api-call",
+        adapter_kind="api",
+        prompt_xml="p",
+        result=result,
+        known_secrets={},
+    )
+    session.commit()
+
+    rows, _ = list_interactions(session, offset=0, limit=10, surface="node")
+    extra = rows[0].extra
+    assert extra is not None
+    assert set(extra) == {"run_id", "node_id", "execution_id", "runtime_id"}
