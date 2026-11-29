@@ -360,6 +360,83 @@ nothing is sent before the config validates.
 Example: [`examples/pipelines/github-read-issue-comment.pipeline-bundle.json`](../examples/pipelines/github-read-issue-comment.pipeline-bundle.json),
 which reads an issue and comments on it.
 
+### `agent`: an LLM tool loop over other runtimes (#813)
+
+An LLM node that runs a tool-use loop. Its tools are other DAP runtimes:
+when the model asks for a tool, the node runs that runtime with the model's
+input and returns the result to the model, until the model answers without
+asking for a tool.
+
+```json
+{
+  "provider": "anthropic",
+  "model_id": "claude-haiku-4-5",
+  "system_prompt": "You triage GitHub issues. Read the issue, then comment once.",
+  "tools": [
+    {
+      "runtime_id": "github",
+      "description": "Read a GitHub issue or comment on it.",
+      "config": {"token_env": "GH_TOKEN"}
+    }
+  ],
+  "max_turns": 6,
+  "budget_usd": 0.5
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `provider` | `anthropic` | `anthropic`, `openai`, `openrouter` or `gemini`. The key comes from `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY` |
+| `model_id` | required | The provider's model id (`model` also works) |
+| `system_prompt` | none | The system prompt. The user turn is the node's rendered prompt template |
+| `tools` | `[]` | Tool entries, see below |
+| `max_turns` | `20` | Model calls allowed before the node halts |
+| `budget_usd` | the node's budget | Spend (model plus tool cost) allowed before the node halts |
+| `max_tokens` | `4096` | Output tokens per model call |
+
+**A tool entry** has a `runtime_id` (any registered runtime except `agent`
+itself) and optionally:
+
+- `name`: the tool name the model sees (default: the `runtime_id`). Two
+  entries for the same runtime need different names.
+- `description`: what the model is told the tool does.
+- `config`: static `runtime_config` for every call (`token_env`, `repo`, …).
+  The model's input is merged over it. It is taken as written: it is not
+  rendered against the run's state, so `{{ … }}` isn't available here. Put
+  run values in the prompt template and let the model pass them.
+- `input_schema`: the JSON Schema the model is offered for this tool. It
+  defaults to the runtime's own tool schema (`github`, `http`, `bash` and
+  `api-call` list their data fields), else a closed empty schema: a runtime
+  without one takes no model input at all.
+
+**What the model may send** is checked before the tool runs; a refused call
+becomes a failed tool result naming the keys and the tool doesn't run:
+
+- keys outside the schema's `properties` are refused, unless the schema sets
+  `additionalProperties: true` (a schema without the key counts as closed);
+- an object or list value is refused unless its key is listed;
+- keys starting with `__`, keys ending in `_env`, and the deny-list (`url`,
+  `api_url`, `base_url`, `env`, `cwd`, `command`, `module`, `function`,
+  `state_key`, `auth`, `headers`, `callable_path`, `shell`, `binary_path`,
+  `extra_args`, `request_template`) are always refused, whatever the schema
+  says. Only the entry's static `config` sets them.
+
+Narrow a powerful runtime with an entry `input_schema`: an `op` enum of
+`["read_issue", "comment"]` keeps a `github` tool away from branches, PRs and
+merges. Also give the tool the least-privileged token that works.
+
+**Bounds.** Each model call is one turn. When the model asks for another tool
+round after the budget is spent or `max_turns` is reached, the node fails with
+`MaxTurnsExhaustedError` or `BudgetExhaustedError`; `structured.halt_reason`
+names the limit. A final answer within the bounds isn't a halt.
+
+**Output.** The node's output is the model's final text. `structured` holds
+`provider`, `model`, `turns`, `max_turns`, `budget_usd`, `stop_reason` and
+`tool_calls` (one record per call: `turn`, `tool`, `input`, `success`).
+
+Example: [`examples/pipelines/agent-issue-triage.pipeline-bundle.json`](../examples/pipelines/agent-issue-triage.pipeline-bundle.json),
+one agent node that reads an issue with the `github` tool and comments on it.
+
 ### Git workspace on the CLI code runtimes (#922, #923)
 
 `claude-code`, `codex`, `gemini-cli` and `aider` accept these optional keys. With
