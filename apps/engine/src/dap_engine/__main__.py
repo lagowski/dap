@@ -31,6 +31,12 @@ def main() -> None:
         pipeline_generator_timeout_seconds=float(
             os.environ.get("DAP_PIPELINE_GENERATOR_TIMEOUT_SECONDS", "600")
         ),
+        # Prompt-box helpers (#1083), ``module:function``. Unset → 503.
+        pipeline_generator_check=os.environ.get("DAP_PIPELINE_GENERATOR_CHECK", "").strip() or None,
+        pipeline_generator_rules=os.environ.get("DAP_PIPELINE_GENERATOR_RULES", "").strip() or None,
+        pipeline_generator_examples=(
+            os.environ.get("DAP_PIPELINE_GENERATOR_EXAMPLES", "").strip() or None
+        ),
         # PG checkpointer pool sizing — only used when DAP_DATABASE_URL is set.
         pg_pool_min_size=int(os.environ.get("DAP_PG_POOL_MIN_SIZE", "4")),
         pg_pool_max_size=int(os.environ.get("DAP_PG_POOL_MAX_SIZE", "10")),
