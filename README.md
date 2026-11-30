@@ -375,13 +375,15 @@ flowchart LR
   R1576["req-release-1070<br/>milestone · #1070"]
   R1597["req-docs-1076<br/>milestone · #1076–#1077"]
   R1615["req-api-1083<br/>milestone · #1083"]
+  R2359["req-deploy-1094<br/>milestone · #1094–#1095"]
   R1382 --> R1387
   R1387 --> R1576
   R1576 --> R1597
   R1597 --> R1615
+  R1615 --> R2359
   classDef done fill:#E2EEE7,stroke:#2F6B55,color:#1F2328;
   classDef now fill:#F5EAD3,stroke:#8A5A0B,color:#1F2328;
-  class R1382,R1387,R1576,R1597,R1615 done;
+  class R1382,R1387,R1576,R1597,R1615,R2359 done;
   i1040["#1040"]
   R1382 -.- i1040
   i1044["#1044 · after #1040"]
@@ -398,4 +400,5 @@ flowchart LR
 | req-release-1070 (milestone) | 2026-11-28 | #1070 fix(release): dap-engine depends on dap-database, which is never published, so `pipx install dap-cli==0.4.0` fails to resolve |
 | req-docs-1076 (milestone) | 2026-11-28 | #1076 docs(mcp): warn that a `dap mcp --headless --pipeline` bundle may use any runtime and runs with the server's environment<br>#1077 chore(release): prepare v0.4.2 (versions, CHANGELOG): ships `dap mcp` |
 | req-api-1083 (milestone) | 2026-11-29 | #1083 engine: /pipelines/generate/{check,rules,examples} for the public prompt box, served from operator-configured callables |
+| req-deploy-1094 (milestone) | 2026-11-30 | #1094 "Run it yourself": one Docker command starts DAP with a generated pipeline bundle loaded<br>#1095 Design doc: hosted DAP for generated pipelines (level 3) — accounts, isolation, connectors, cost and price |
 <!-- veracrew:delivery:end -->
