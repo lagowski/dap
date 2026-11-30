@@ -74,6 +74,12 @@ its human-approval gate and prints the run's dashboard URL and a one-time admin 
 can approve the gate in the UI. No API key, `gh` login or network. `dap demo --no-dashboard`
 approves the gate itself and exits.
 
+**Run a generated pipeline bundle with one Docker command:** the `ghcr.io/lagowski/dap-run:<version>`
+image (linux/amd64 and linux/arm64) starts the engine and dashboard in one container with
+SQLite, imports a bundle mounted at `/bundle.zip` or `/bundle.json`, and serves it on port 8080.
+You bring your own `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. The commands for Linux, macOS and
+Windows are in [docs/run-it-yourself.md](docs/run-it-yourself.md).
+
 There are three supported install paths, from simplest to most involved:
 
 1. **PyPI**: `pipx install dap-cli && dap init --admin-email=you@example.com && dap start`.
