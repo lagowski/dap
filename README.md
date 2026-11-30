@@ -215,6 +215,15 @@ its exact prompt, output, tokens and cost. From a terminal, `dap project run`, `
 - [docs/pipelines.md](docs/pipelines.md): retry loops, workspace diff state, fallback chains.
 - [docs/projects.md](docs/projects.md): projects and the `dap project` workflow.
 
+### Release smoke test
+
+`scripts/release-smoke.sh` (needs `curl` and `jq`) registers a throwaway
+`dap-smoke-*@example.com` user against `DAP_ENGINE_URL`, imports and runs
+`examples/python-func-pipeline`, checks that the run pauses at `gate`, and always deletes the
+user afterwards through `DELETE /users/me`. `DAP_SERVICE_TOKEN=... scripts/release-smoke.sh
+--sweep [--dry-run]` removes leftovers through the superuser endpoint
+`POST /admin/smoke-cleanup`. Steps and environment variables: [docs/release.md](docs/release.md).
+
 ### Use the review council in your repo
 
 DAP's Code Review Council runs scoped AI reviewers (security, correctness and others) on a pull request,
