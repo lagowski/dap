@@ -25,7 +25,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = ROOT / "docker" / "dap-run" / "Dockerfile"
@@ -44,7 +44,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 REPLY = {{
     "id": "msg_stub", "type": "message", "role": "assistant", "model": "claude-haiku-4-5",
-    "content": [{{"type": "text", "text": '<output>{{"implementation_notes": "{STUB_SUMMARY}"}}</output>'}}],
+    "content": [{{"type": "text",
+                 "text": '<output>{{"implementation_notes": "{STUB_SUMMARY}"}}</output>'}}],
     "stop_reason": "end_turn", "stop_sequence": None,
     "usage": {{"input_tokens": 10, "output_tokens": 5}},
 }}
@@ -160,7 +161,9 @@ def test_sample_bundle_needs_only_the_anthropic_provider() -> None:
 # --------------------------------------------------------------------------- container
 
 
-def _docker(*args: str, check: bool = True, timeout: float = 120) -> subprocess.CompletedProcess[str]:
+def _docker(
+    *args: str, check: bool = True, timeout: float = 120
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["docker", *args], check=check, capture_output=True, text=True, timeout=timeout
     )
@@ -217,7 +220,10 @@ def _wait_for_log(container: str, needle: str, timeout_s: float = 180) -> str:
         logs = result.stdout + result.stderr
         if needle in logs:
             return logs
-        if _docker("inspect", "-f", "{{.State.Running}}", container, check=False).stdout.strip() != "true":
+        if (
+            _docker("inspect", "-f", "{{.State.Running}}", container, check=False).stdout.strip()
+            != "true"
+        ):
             break
         time.sleep(2)
     pytest.fail(f"{needle!r} never appeared in the {container} logs:\n{logs[-4000:]}")
@@ -260,13 +266,16 @@ def test_dap_run_image(sandbox: dict[str, str]) -> None:
     why = {
         "nodes": result["nodes"],
         "failure_reason": result["run"].get("failure_reason"),
-        "verification": [result["state"].get(k) for k in ("verification_status", "verification_reason")],
+        "verification": [
+            result["state"].get(k) for k in ("verification_status", "verification_reason")
+        ],
     }
     assert result["run"]["final_status"] == "success", json.dumps(why)[:2000]
     assert result["state"]["implementation_notes"] == STUB_SUMMARY
 
     # Every outbound call went to the configured provider, with the user's key.
-    calls = [json.loads(line) for line in _docker("logs", sandbox["stub"]).stdout.splitlines() if line.startswith("{")]
+    stub_log = _docker("logs", sandbox["stub"]).stdout.splitlines()
+    calls = [json.loads(line) for line in stub_log if line.startswith("{")]
     assert calls, "the pipeline never called the provider"
     assert all(c["path"].startswith("/v1/messages") for c in calls), calls
     assert all(c.get("api_key") == "sk-ant-fake-1094" for c in calls), calls
