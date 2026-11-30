@@ -4,6 +4,30 @@
  */
 
 export interface paths {
+    "/admin/smoke-cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove release-smoke users and orphaned rows (superuser only)
+         * @description Sweep throwaway smoke users (``<prefix>…@example.com``) and orphans.
+         *
+         *     Superusers are never matched, so the caller (or any other admin) can't be
+         *     swept by a careless prefix. Active runs of the matched users are aborted
+         *     first. Accepts an API token, so a service account can run it from CI.
+         */
+        post: operations["smoke_cleanup_admin_smoke_cleanup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents": {
         parameters: {
             query?: never;
@@ -1747,7 +1771,20 @@ export interface paths {
         get: operations["users_current_user_users_me_get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete my own account and everything I own
+         * @description Hard-delete the caller's account (#1093).
+         *
+         *     Aborts the caller's active runs, then removes their runs (with node logs,
+         *     output chunks, snapshots and checkpoints), batch runs, pipelines, agents,
+         *     projects, API tokens, OAuth links and interaction log rows children-first,
+         *     then the user row. One ``user.self_deleted`` audit event records the counts.
+         *
+         *     A superuser can't delete itself here (``409``): losing the last admin
+         *     would lock the instance; demote the account first. Mounted before the
+         *     fastapi-users router so ``/users/me`` never reaches ``/users/{id}``.
+         */
+        delete: operations["delete_me_users_me_delete"];
         options?: never;
         head?: never;
         /** Users:Patch Current User */
@@ -3836,6 +3873,36 @@ export interface components {
             project_id?: string | null;
         };
         /**
+         * SmokeCleanupRequest
+         * @description Body of ``POST /admin/smoke-cleanup``.
+         */
+        SmokeCleanupRequest: {
+            /**
+             * Dry Run
+             * @description Count only; delete nothing.
+             * @default true
+             */
+            dry_run: boolean;
+            /**
+             * Email Prefix
+             * @description Users whose email starts with this prefix AND ends in @example.com are removed with everything they own. At least 6 characters.
+             * @example dap-smoke-
+             */
+            email_prefix: string;
+        };
+        /**
+         * SmokeCleanupResponse
+         * @description Rows removed (or, with ``dry_run``, that would be removed) per table.
+         */
+        SmokeCleanupResponse: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Dry Run */
+            dry_run: boolean;
+        };
+        /**
          * StateSnapshot
          * @description Snapshot stanu po wykonaniu konkretnego node'a.
          */
@@ -4038,6 +4105,39 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    smoke_cleanup_admin_smoke_cleanup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SmokeCleanupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmokeCleanupResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_agents_agents_get: {
         parameters: {
             query?: {
@@ -6808,6 +6908,24 @@ export interface operations {
             };
             /** @description Missing token or inactive user. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_me_users_me_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -193,7 +193,32 @@ commands below use the placeholder so you can copy them verbatim.
        -e DAP_AUTH_JWT_SECRET=$(openssl rand -hex 32) \
        ghcr.io/<owner>/dap:<version>
    curl http://127.0.0.1:7333/health
+
+   # End to end: register a throwaway user, run the example bundle to `gate`,
+   # then delete everything the smoke created (needs curl + jq).
+   DAP_ENGINE_URL=http://127.0.0.1:7333 scripts/release-smoke.sh
    ```
+
+   `scripts/release-smoke.sh` registers `dap-smoke-<timestamp>-<random>@example.com`,
+   imports `examples/python-func-pipeline`, starts a run and asserts it pauses at
+   `gate`. An exit trap always cleans up: it aborts the run, calls
+   `DELETE /users/me` as the throwaway user (hard-deletes its runs, pipelines,
+   agents, projects and API tokens) and, when `DAP_SMOKE_PIP` installed the
+   example package into the engine's venv, uninstalls it. The script exits
+   non-zero when the smoke **or** the cleanup fails.
+
+   To remove leftovers of earlier or interrupted smokes, sweep with a superuser
+   API token (environment only, never an argument; the script never prints it):
+
+   ```bash
+   DAP_SERVICE_TOKEN=... scripts/release-smoke.sh --sweep --dry-run   # counts only
+   DAP_SERVICE_TOKEN=... scripts/release-smoke.sh --sweep
+   ```
+
+   The sweep calls `POST /admin/smoke-cleanup`, which deletes only users whose
+   email starts with `dap-smoke-` and ends in `@example.com` (superusers are
+   never matched), plus rows whose owner no longer exists. Don't clean smoke
+   data up by hand in SQL.
 
 ## Dry-run / rehearsal
 
