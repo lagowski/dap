@@ -186,7 +186,12 @@ def import_pipeline(
         return create_pipeline(session, payload, user_id=user_id)
     if target_pipeline_id is not None:
         target = session.get(PipelineORM, target_pipeline_id)
-        if target is not None and target.user_id == user_id and target.archived_at is None:
+        if (
+            target is not None
+            and target.user_id == user_id
+            and target.archived_at is None
+            and target.visitor_session is None
+        ):
             return _bump_pipeline_version(session, target, payload, user_id)
         # Unknown / not-owned / archived id → ignore it and fall through to the
         # name-match-or-create path below.
@@ -196,6 +201,7 @@ def import_pipeline(
         .where(PipelineORM.user_id == user_id)
         .where(PipelineORM.name == payload.name)
         .where(PipelineORM.archived_at.is_(None))
+        .where(PipelineORM.visitor_session.is_(None))
         .order_by(PipelineORM.created_at.asc())
     ).first()
     if existing is None:
