@@ -1,0 +1,58 @@
+{
+  "schema_version": "pipeline-export/1",
+  "pipeline": {
+    "name": "Run It Yourself: Hello",
+    "description": "The smallest pipeline for the dap-run image: one Anthropic call turns a short description into a one-paragraph summary. Used by tests/test_dap_run_image.py and docs/run-it-yourself.md.",
+    "schema_version": "langgraph/1.0",
+    "state_schema_ref": "PipelineState.v1",
+    "entry_point": "summarize",
+    "nodes": [
+      {
+        "id": "summarize",
+        "agent_id": "tpl_run_it_yourself_summarize",
+        "position": {
+          "x": 0,
+          "y": 0
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "__start__",
+        "target": "summarize"
+      },
+      {
+        "id": "e2",
+        "source": "summarize",
+        "target": "__end__"
+      }
+    ],
+    "defaults": {
+      "max_attempts": 1,
+      "budget_limit_usd": 0.05,
+      "approval_required_nodes": [],
+      "requires_terminal_final_status": false
+    }
+  },
+  "bundled_agents": {
+    "tpl_run_it_yourself_summarize": {
+      "name": "Summarizer",
+      "role": "writer",
+      "runtime_id": "api-call",
+      "runtime_config": {
+        "provider": "anthropic",
+        "model_id": "claude-haiku-4-5",
+        "max_tokens": 512
+      },
+      "prompt_template": "<agent_prompt version=\"1\">\n  <role>{{ role }}</role>\n  <task>\n    Summarise the description below in one short paragraph.\n    Reply with ONE block: &lt;output&gt;{\"implementation_notes\": \"the summary\"}&lt;/output&gt;\n  </task>\n  <description>{{ description or \"DAP runs agent pipelines you can read, version and replay.\" }}</description>\n</agent_prompt>",
+      "input_schema": [],
+      "output_schema": [
+        "implementation_notes"
+      ],
+      "constraints": [],
+      "budget_limit_usd": null,
+      "timeout_ms": 60000
+    }
+  }
+}
