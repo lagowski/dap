@@ -85,6 +85,17 @@ There are three supported install paths, from simplest to most involved:
    (the default) or Postgres.
 3. **Source**: for contributors, and the only way to get what's on `develop`. See below.
 
+**Run a pipeline bundle with one Docker command:** the `ghcr.io/lagowski/dap-run:<version>`
+image (published for each tagged release) runs the engine and dashboard in one container with
+SQLite, imports your bundle and prints the pipeline link and login:
+
+```bash
+docker run --rm -p 8080:8080 -e ANTHROPIC_API_KEY=... -v ./bundle.zip:/bundle.zip ghcr.io/lagowski/dap-run:<version>
+```
+
+Linux, macOS and Windows commands, env vars and upgrade steps:
+[docs/run-it-yourself.md](docs/run-it-yourself.md).
+
 **Installing for the first time?** [**docs/quick-start.md**](docs/quick-start.md) helps you
 pick a path with three questions, then gives copy-paste commands for it. For deployment, the
 production checklist and troubleshooting, see [docs/self-hosting.md](docs/self-hosting.md).
