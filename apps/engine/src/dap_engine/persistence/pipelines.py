@@ -159,6 +159,7 @@ def import_pipeline(
     *,
     user_id: uuid.UUID,
     target_pipeline_id: str | None = None,
+    always_create: bool = False,
 ) -> Pipeline:
     """Create a pipeline from an import, or bump the version of an existing one (#755).
 
@@ -177,7 +178,12 @@ def import_pipeline(
     "identical → no-op" short-circuit: bundle imports re-create their agents, so
     node ``agent_id``s always differ and an identical-definition check could
     never match anyway.
+
+    ``always_create`` skips both reuse paths: a visitor-scoped import (#1096)
+    always gets its own new pipeline, never another visitor's row.
     """
+    if always_create:
+        return create_pipeline(session, payload, user_id=user_id)
     if target_pipeline_id is not None:
         target = session.get(PipelineORM, target_pipeline_id)
         if target is not None and target.user_id == user_id and target.archived_at is None:
@@ -390,8 +396,9 @@ def list_pipelines(
     archived: bool = False,
     offset: int = 0,
     limit: int = 50,
+    extra_where: Sequence[ColumnElement[bool]] | None = None,
 ) -> tuple[Sequence[Pipeline], int]:
-    where_clauses: list[ColumnElement[bool]] = []
+    where_clauses: list[ColumnElement[bool]] = list(extra_where or ())
     where_clauses.extend(ownership_filter(PipelineORM, actor_id=actor_id, is_admin=is_admin))
     if not archived:
         where_clauses.append(PipelineORM.archived_at.is_(None))

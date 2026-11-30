@@ -91,6 +91,8 @@ AuditEventType = Literal[
     "pipeline.generated",
     # Prompt-box viability check (#1083): verdict only, never the prompt.
     "pipeline.generate_checked",
+    # A logged-in visitor kept a generated pipeline: it stops expiring (#1096).
+    "pipeline.kept",
     "project.created",
     "project.updated",
     "project.archived",
