@@ -16,17 +16,68 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import noload
+from sqlalchemy.orm import Session, noload
 
+from dap_engine.api.admin_smoke import (
+    abort_active_runs,
+    active_run_ids,
+    drop_checkpoints,
+    purge_owned_rows,
+)
+from dap_engine.api.deps import get_run_registry, get_session
+from dap_engine.auth.audit import record_audit_event
 from dap_engine.auth.db import get_async_session
-from dap_engine.auth.users import require_admin_user
+from dap_engine.auth.users import current_active_user, require_admin_user
+from dap_engine.execution import RunRegistry
 from dap_engine.persistence.models import UserORM
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+
+@router.delete(
+    "/me",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    summary="Delete my own account and everything I own",
+)
+async def delete_me(
+    request: Request,
+    session: Session = Depends(get_session),
+    run_registry: RunRegistry = Depends(get_run_registry),
+    user: UserORM = Depends(current_active_user),
+) -> Response:
+    """Hard-delete the caller's account (#1093).
+
+    Aborts the caller's active runs, then removes their runs (with node logs,
+    output chunks, snapshots and checkpoints), batch runs, pipelines, agents,
+    projects, API tokens, OAuth links and interaction log rows children-first,
+    then the user row. One ``user.self_deleted`` audit event records the counts.
+
+    A superuser can't delete itself here (``409``): losing the last admin
+    would lock the instance; demote the account first. Mounted before the
+    fastapi-users router so ``/users/me`` never reaches ``/users/{id}``.
+    """
+    if user.is_superuser:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A superuser can't delete itself; remove the superuser flag first",
+        )
+    user_id = user.id
+    await abort_active_runs(session, run_registry, active_run_ids(session, [user_id]))
+    counts, run_ids = purge_owned_rows(session, [user_id])
+    record_audit_event(
+        session,
+        user_id=user_id,
+        event_type="user.self_deleted",
+        event_data={"counts": counts},
+    )
+    session.commit()
+    await drop_checkpoints(request, run_ids)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 class AdminUserRead(BaseModel):

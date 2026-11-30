@@ -20,6 +20,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from dap_engine.api.admin_smoke import router as admin_smoke_router
 from dap_engine.api.agents import router as agents_router
 from dap_engine.api.assistant import router as assistant_router
 from dap_engine.api.health import router as health_router
@@ -416,16 +417,19 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:  # noqa: PLR0915
         prefix="/auth",
         tags=["auth"],
     )
+    # Admin-only list endpoint that fastapi-users doesn't ship (#301,
+    # sub-C2) plus ``DELETE /users/me`` (#1093). Same ``/users`` prefix as
+    # the fastapi-users router and mounted BEFORE it: FastAPI matches in
+    # order, so ``DELETE /users/me`` must land here before
+    # ``DELETE /users/{id}`` would swallow it.
+    app.include_router(admin_users_router)
     app.include_router(
         fastapi_users.get_users_router(UserRead, UserUpdate),
         prefix="/users",
         tags=["users"],
     )
-    # Admin-only list endpoint that fastapi-users doesn't ship (#301,
-    # sub-C2). Same ``/users`` prefix as the fastapi-users router —
-    # FastAPI dispatches by exact path so ``GET /users`` lands here
-    # and ``GET /users/{id}`` keeps its fastapi-users handler.
-    app.include_router(admin_users_router)
+    # Release-smoke sweep (#1093), superuser only.
+    app.include_router(admin_smoke_router)
 
     # API tokens (CLI / scripts) — JWT-only management surface; the
     # tokens themselves authenticate any other route via the api-token
