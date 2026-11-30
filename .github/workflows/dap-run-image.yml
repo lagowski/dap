@@ -60,14 +60,18 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Plain `docker build`, not buildx: the buildx builder above runs in its
+      # own container and cannot see dap-base:ci in the local daemon (it tries
+      # to pull docker.io/library/dap-base and is denied). The daemon's own
+      # builder resolves the loaded base image locally.
       - name: Build dap-run on that base
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: docker/dap-run/Dockerfile
-          load: true
-          build-args: DAP_BASE_IMAGE=dap-base:ci
-          tags: dap-run:ci
+        run: |
+          set -euo pipefail
+          docker build \
+            --file docker/dap-run/Dockerfile \
+            --build-arg DAP_BASE_IMAGE=dap-base:ci \
+            --tag dap-run:ci \
+            .
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
