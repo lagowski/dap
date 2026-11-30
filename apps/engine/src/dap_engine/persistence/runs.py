@@ -141,6 +141,7 @@ def list_runs(
     started_to: datetime | None = None,
     offset: int = 0,
     limit: int = 50,
+    extra_where: Sequence[ColumnElement[bool]] | None = None,
 ) -> tuple[Sequence[Run], int]:
     """List runs with optional filters; non-admins only see their own.
 
@@ -149,7 +150,7 @@ def list_runs(
     (ad-hoc / legacy). Mutually exclusive with ``project_id``; the
     router enforces the mapping from query string to one of these.
     """
-    where_clauses: list[ColumnElement[bool]] = []
+    where_clauses: list[ColumnElement[bool]] = list(extra_where or ())
     where_clauses.extend(ownership_filter(RunORM, actor_id=actor_id, is_admin=is_admin))
     if pipeline_id is not None:
         where_clauses.append(RunORM.pipeline_id == pipeline_id)

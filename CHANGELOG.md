@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Visitor scope and expiry for public generated pipelines (#1096)**: a
+  token whose user has the new `public_service` flag may send
+  `X-DAP-Visitor` and `X-DAP-Visitor-Kind: anon|user`. List, get and run
+  then see only that visitor session's pipelines and runs; any other id
+  answers 404. Headers from any other token are ignored. A visitor pipeline
+  expires 7 days (`anon`) or 30 days (`user`) after creation;
+  `POST /pipelines/{id}/keep` (user kind only, 403 for anon) keeps it. A
+  daily in-process sweep deletes expired pipelines with their versions,
+  runs, logs, checkpoints and their generator package dir. The front-end
+  passes that dir on import as `X-DAP-Package-Dir`, and the sweep only
+  deletes it when it is inside the generator's `--out` dir. The sweep logs
+  `generated_cleanup deleted=<n> pipelines, <m> runs, <k> package dirs`.
+  Migration `0010_visitor_scope_expiry`.
+
 ## [0.4.2] — 2026-11-29
 
 ### Added

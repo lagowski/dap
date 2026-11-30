@@ -7,7 +7,18 @@ from datetime import datetime
 from typing import Any
 
 from fastapi_users_db_sqlalchemy.generics import GUID
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from dap_engine.persistence.model_base import Base
@@ -17,7 +28,11 @@ class PipelineORM(Base):
     """Logical pipeline — stable identity + pointer to current version."""
 
     __tablename__ = "pipelines"
-    __table_args__ = (Index("ix_pipelines_user_id", "user_id"),)
+    __table_args__ = (
+        Index("ix_pipelines_user_id", "user_id"),
+        Index("ix_pipelines_visitor_session", "visitor_session"),
+        Index("ix_pipelines_expires_at", "expires_at"),
+    )
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
     # Owner of this row — set on every new resource by the route
@@ -41,6 +56,22 @@ class PipelineORM(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Public visitor scope (#1096). Set only when a ``public_service`` token
+    # sends ``X-DAP-Visitor`` / ``X-DAP-Visitor-Kind``: the pipeline then
+    # belongs to that one visitor session and no other session can see it.
+    # NULL for every ordinary pipeline.
+    visitor_session: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    visitor_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Expiry of a visitor pipeline: anon = created + 7 d, user = created + 30 d.
+    # NULL = never expires (every non-visitor pipeline, and a kept one).
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    kept: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    # Generator package dir on disk (the generator's JSON ``package_dir``);
+    # the daily cleanup removes it, only when it is inside the generator out dir.
+    package_dir: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     versions: Mapped[list[PipelineVersionORM]] = relationship(
         back_populates="pipeline",

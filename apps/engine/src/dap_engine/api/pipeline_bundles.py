@@ -122,6 +122,8 @@ def materialise_pipeline_import(
     payload: PipelineImportRequest,
     session: Session,
     user: UserORM,
+    *,
+    always_create: bool = False,
 ) -> Pipeline:
     """Create a new pipeline from a parsed import payload.
 
@@ -175,6 +177,7 @@ def materialise_pipeline_import(
         create_payload,
         user_id=user.id,
         target_pipeline_id=payload.pipeline_id,
+        always_create=always_create,
     )
 
 

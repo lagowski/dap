@@ -45,6 +45,12 @@ from dap_engine.api.run_lifecycle import register_run_lifecycle_routes
 from dap_engine.api.run_reads import register_run_read_routes
 from dap_engine.api.run_runtime_policy import pipeline_runtime_policy_error
 from dap_engine.api.validation import http_422_on_validation_error
+from dap_engine.api.visitor_scope import (
+    VisitorScope,
+    enforce_visitor_path_scope,
+    get_visitor_scope,
+    require_pipeline_visible,
+)
 from dap_engine.auth.audit import record_audit_event
 from dap_engine.auth.users import current_active_user
 from dap_engine.contracts import RunCreateRequest
@@ -58,7 +64,13 @@ from dap_engine.persistence.models import PipelineVersionORM, UserORM
 
 logger = logging.getLogger("dap.engine.api.runs")
 
-router = APIRouter(prefix="/runs", tags=["runs"])
+# Every route checks ``{run_id}`` / ``{batch_run_id}`` against the caller's
+# visitor scope (#1096): another visitor's run answers 404.
+router = APIRouter(
+    prefix="/runs",
+    tags=["runs"],
+    dependencies=[Depends(enforce_visitor_path_scope)],
+)
 
 
 def _reject_non_list_execution_commands(extensions: dict[str, Any]) -> None:
@@ -187,6 +199,7 @@ async def trigger_run(
     checkpointer: BaseCheckpointSaver[Any] = Depends(get_checkpointer),
     config: EngineConfig = Depends(get_engine_config),
     user: UserORM = Depends(current_active_user),
+    scope: VisitorScope | None = Depends(get_visitor_scope),
 ) -> Run:
     """Trigger asynchronous pipeline execution.
 
@@ -198,7 +211,9 @@ async def trigger_run(
     when set). Both gates surface a 404 / 422 with anti-enumeration
     wording — a foreign pipeline_id looks exactly like a missing id.
     The new run row is stamped with the acting ``user_id``.
+    A visitor-scoped call may run only its own session's pipelines (#1096).
     """
+    require_pipeline_visible(session, payload.pipeline_id, scope)
     try:
         pipeline = repo.get_pipeline(
             session, payload.pipeline_id, actor_id=user.id, is_admin=user.is_superuser
