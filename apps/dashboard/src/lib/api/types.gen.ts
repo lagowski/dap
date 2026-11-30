@@ -670,6 +670,10 @@ export interface paths {
          *     Pure file-upload path: the caller embeds the entire bundle JSON
          *     in the request body. For the URL-based registry flow see
          *     ``POST /pipelines/import-from-url``.
+         *
+         *     Visitor-scoped (#1096): always a NEW pipeline owned by the visitor
+         *     session (no reuse by id or name, which would hand over another
+         *     visitor's row), with an expiry.
          */
         post: operations["import_pipeline_pipelines_import_post"];
         delete?: never;
@@ -836,6 +840,29 @@ export interface paths {
         get: operations["export_pipeline_pipelines__pipeline_id__export_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pipelines/{pipeline_id}/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Pipeline
+         * @description Keep a logged-in visitor's generated pipeline: it stops expiring (#1096).
+         *
+         *     Visitor-scoped only: an unscoped call, or another session's id, is 404.
+         *     An ``anon`` visitor is refused with 403 (log in to keep a pipeline).
+         */
+        post: operations["keep_pipeline_pipelines__pipeline_id__keep_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1147,6 +1174,7 @@ export interface paths {
          *     when set). Both gates surface a 404 / 422 with anti-enumeration
          *     wording — a foreign pipeline_id looks exactly like a missing id.
          *     The new run row is stamped with the acting ``user_id``.
+         *     A visitor-scoped call may run only its own session's pipelines (#1096).
          */
         post: operations["trigger_run_runs_post"];
         delete?: never;
@@ -2712,6 +2740,11 @@ export interface components {
             name: string;
             /** Nodes */
             nodes: number;
+            /**
+             * Package Dir
+             * @description Where the generator wrote the package on disk (its JSON ``package_dir``). A public front-end passes it back on import as ``X-DAP-Package-Dir`` so the daily cleanup can remove it when the visitor pipeline expires.
+             */
+            package_dir?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -3283,6 +3316,18 @@ export interface components {
              * @enum {string}
              */
             schema_version: "pipeline-export/1" | "pipeline-export/2";
+        };
+        /**
+         * PipelineKeepResponse
+         * @description Response of ``POST /pipelines/{id}/keep``: the visitor pipeline no longer expires.
+         */
+        PipelineKeepResponse: {
+            /** Expires At */
+            expires_at: string | null;
+            /** Id */
+            id: string;
+            /** Kept */
+            kept: boolean;
         };
         /** PipelineNode */
         "PipelineNode-Input": {
@@ -5131,7 +5176,10 @@ export interface operations {
     import_pipeline_pipelines_import_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Visitor-scoped imports only: the generator's package_dir, removed with the pipeline when it expires. Ignored otherwise. */
+                "X-DAP-Package-Dir"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -5376,6 +5424,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PipelineExport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    keep_pipeline_pipelines__pipeline_id__keep_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pipeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineKeepResponse"];
                 };
             };
             /** @description Validation Error */
