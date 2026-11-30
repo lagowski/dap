@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from dap_engine.api.deps import get_engine_config, get_run_registry, get_session
 from dap_engine.api.run_events import stream_run_events
+from dap_engine.api.visitor_scope import VisitorScope, get_visitor_scope, visitor_run_filter
 from dap_engine.auth.audit import record_audit_event
 from dap_engine.auth.users import current_active_user
 from dap_engine.diagnostics.error_explainer import (
@@ -58,6 +59,7 @@ def register_run_read_routes(router: APIRouter) -> None:
 def list_runs(
     session: Session = Depends(get_session),
     user: UserORM = Depends(current_active_user),
+    scope: VisitorScope | None = Depends(get_visitor_scope),
     pipeline_id: str | None = Query(default=None),
     final_status: list[str] | None = Query(default=None),
     status_filter: list[str] | None = Query(default=None, alias="status"),
@@ -109,6 +111,7 @@ def list_runs(
         started_to=started_to,
         offset=offset,
         limit=limit,
+        extra_where=visitor_run_filter(scope),
     )
     return {
         "items": [r.model_dump(mode="json") for r in items],

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any, NoReturn
 
 from dap_runtimes import RuntimeRegistry
 from dap_types import Pipeline
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -36,16 +37,29 @@ from dap_engine.api.schemas import (
     PipelineExport,
     PipelineImportRequest,
 )
+from dap_engine.api.visitor_scope import (
+    PACKAGE_DIR_HEADER,
+    VisitorScope,
+    enforce_visitor_path_scope,
+    get_visitor_scope,
+    stamp_visitor_pipeline,
+    visitor_pipeline_filter,
+)
 from dap_engine.auth.audit import record_audit_event
 from dap_engine.auth.users import current_active_user
 from dap_engine.contracts import PipelineCreate, PipelineUiMetadataPatch, PipelineUpdate
 from dap_engine.execution import ValidationResult, validate_pipeline_dag
 from dap_engine.persistence import repository as repo
-from dap_engine.persistence.models import PipelineVersionORM, UserORM
+from dap_engine.persistence.models import PipelineORM, PipelineVersionORM, UserORM
 
 logger = logging.getLogger("dap.engine.pipelines")
 
-router = APIRouter(prefix="/pipelines", tags=["pipelines"])
+# Every route checks ``{pipeline_id}`` against the caller's visitor scope (#1096).
+router = APIRouter(
+    prefix="/pipelines",
+    tags=["pipelines"],
+    dependencies=[Depends(enforce_visitor_path_scope)],
+)
 
 
 def _raise_bundle_http_error(exc: PipelineBundleError) -> NoReturn:
@@ -56,6 +70,7 @@ def _raise_bundle_http_error(exc: PipelineBundleError) -> NoReturn:
 def list_pipelines(
     session: Session = Depends(get_session),
     user: UserORM = Depends(current_active_user),
+    scope: VisitorScope | None = Depends(get_visitor_scope),
     archived: bool = Query(default=False),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=500),
@@ -67,6 +82,7 @@ def list_pipelines(
         archived=archived,
         offset=offset,
         limit=limit,
+        extra_where=visitor_pipeline_filter(scope),
     )
     return {
         "items": [p.model_dump(mode="json") for p in items],
@@ -137,6 +153,7 @@ def create_pipeline(
     payload: PipelineCreate,
     session: Session = Depends(get_session),
     user: UserORM = Depends(current_active_user),
+    scope: VisitorScope | None = Depends(get_visitor_scope),
 ) -> Pipeline:
     """Create a pipeline (v1). Rejects invalid DAGs with 422 (#120).
 
@@ -145,7 +162,10 @@ def create_pipeline(
     Designer surfaces interactively are now enforced server-side.
     """
     _enforce_validation(payload, session)
-    return repo.create_pipeline(session, payload, user_id=user.id)
+    pipeline = repo.create_pipeline(session, payload, user_id=user.id)
+    if scope is not None:
+        stamp_visitor_pipeline(session, pipeline.id, scope)
+    return pipeline
 
 
 @router.post("/validate", response_model=ValidationResult)
@@ -181,17 +201,37 @@ def import_pipeline(
     payload: PipelineImportRequest,
     session: Session = Depends(get_session),
     user: UserORM = Depends(current_active_user),
+    scope: VisitorScope | None = Depends(get_visitor_scope),
+    package_dir: str | None = Header(
+        default=None,
+        alias=PACKAGE_DIR_HEADER,
+        description=(
+            "Visitor-scoped imports only: the generator's package_dir, removed with "
+            "the pipeline when it expires. Ignored otherwise."
+        ),
+    ),
 ) -> Pipeline:
     """Create a new pipeline (v1) from an exported JSON payload (#124).
 
     Pure file-upload path: the caller embeds the entire bundle JSON
     in the request body. For the URL-based registry flow see
     ``POST /pipelines/import-from-url``.
+
+    Visitor-scoped (#1096): always a NEW pipeline owned by the visitor
+    session (no reuse by id or name, which would hand over another
+    visitor's row), with an expiry.
     """
     try:
-        return materialise_pipeline_import(payload, session, user)
+        pipeline = materialise_pipeline_import(
+            payload, session, user, always_create=scope is not None
+        )
     except PipelineBundleError as exc:
         _raise_bundle_http_error(exc)
+    if scope is not None:
+        stamp_visitor_pipeline(
+            session, pipeline.id, scope, package_dir=(package_dir or "").strip() or None
+        )
+    return pipeline
 
 
 @router.post(
@@ -243,6 +283,7 @@ def import_pipeline_from_url(
     request: Request,
     session: Session = Depends(get_session),
     user: UserORM = Depends(current_active_user),
+    scope: VisitorScope | None = Depends(get_visitor_scope),
 ) -> Pipeline:
     """Fetch a ``.pipeline-bundle.json`` from a trusted URL + import (#385).
 
@@ -273,9 +314,13 @@ def import_pipeline_from_url(
             allowed_hosts=allowed_hosts,
             auth_token=auth_token,
         )
-        pipeline = materialise_pipeline_import(fetched.import_request, session, user)
+        pipeline = materialise_pipeline_import(
+            fetched.import_request, session, user, always_create=scope is not None
+        )
     except PipelineBundleError as exc:
         _raise_bundle_http_error(exc)
+    if scope is not None:
+        stamp_visitor_pipeline(session, pipeline.id, scope)
 
     # Audit trail — operators need to know *where* this pipeline came
     # from later. Query strings/fragments are stripped by the fetch
@@ -612,6 +657,54 @@ def archive_pipeline(
     except repo.NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class PipelineKeepResponse(BaseModel):
+    """Response of ``POST /pipelines/{id}/keep``: the visitor pipeline no longer expires."""
+
+    id: str
+    kept: bool
+    expires_at: datetime | None
+
+
+@router.post("/{pipeline_id}/keep", response_model=PipelineKeepResponse)
+def keep_pipeline(
+    pipeline_id: str,
+    session: Session = Depends(get_session),
+    user: UserORM = Depends(current_active_user),
+    scope: VisitorScope | None = Depends(get_visitor_scope),
+) -> PipelineKeepResponse:
+    """Keep a logged-in visitor's generated pipeline: it stops expiring (#1096).
+
+    Visitor-scoped only: an unscoped call, or another session's id, is 404.
+    An ``anon`` visitor is refused with 403 (log in to keep a pipeline).
+    """
+    row = session.get(PipelineORM, pipeline_id)
+    if (
+        scope is None
+        or row is None
+        or row.visitor_session != scope.session
+        or (row.user_id != user.id and not user.is_superuser)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Pipeline not found: {pipeline_id}"
+        )
+    if scope.kind != "user":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="only a logged-in visitor can keep a pipeline",
+        )
+    row.kept = True
+    row.expires_at = None
+    row.visitor_kind = "user"
+    session.flush()
+    record_audit_event(
+        session,
+        user_id=user.id,
+        event_type="pipeline.kept",
+        event_data={"pipeline_id": pipeline_id},
+    )
+    return PipelineKeepResponse(id=row.id, kept=True, expires_at=None)
 
 
 @router.get("/{pipeline_id}/versions", response_model=list[Pipeline])

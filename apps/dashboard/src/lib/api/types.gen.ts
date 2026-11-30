@@ -4,6 +4,30 @@
  */
 
 export interface paths {
+    "/admin/smoke-cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove release-smoke users and orphaned rows (superuser only)
+         * @description Sweep throwaway smoke users (``<prefix>…@example.com``) and orphans.
+         *
+         *     Superusers are never matched, so the caller (or any other admin) can't be
+         *     swept by a careless prefix. Active runs of the matched users are aborted
+         *     first. Accepts an API token, so a service account can run it from CI.
+         */
+        post: operations["smoke_cleanup_admin_smoke_cleanup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents": {
         parameters: {
             query?: never;
@@ -670,6 +694,10 @@ export interface paths {
          *     Pure file-upload path: the caller embeds the entire bundle JSON
          *     in the request body. For the URL-based registry flow see
          *     ``POST /pipelines/import-from-url``.
+         *
+         *     Visitor-scoped (#1096): always a NEW pipeline owned by the visitor
+         *     session (no reuse by id or name, which would hand over another
+         *     visitor's row), with an expiry.
          */
         post: operations["import_pipeline_pipelines_import_post"];
         delete?: never;
@@ -836,6 +864,29 @@ export interface paths {
         get: operations["export_pipeline_pipelines__pipeline_id__export_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pipelines/{pipeline_id}/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Pipeline
+         * @description Keep a logged-in visitor's generated pipeline: it stops expiring (#1096).
+         *
+         *     Visitor-scoped only: an unscoped call, or another session's id, is 404.
+         *     An ``anon`` visitor is refused with 403 (log in to keep a pipeline).
+         */
+        post: operations["keep_pipeline_pipelines__pipeline_id__keep_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1147,6 +1198,7 @@ export interface paths {
          *     when set). Both gates surface a 404 / 422 with anti-enumeration
          *     wording — a foreign pipeline_id looks exactly like a missing id.
          *     The new run row is stamped with the acting ``user_id``.
+         *     A visitor-scoped call may run only its own session's pipelines (#1096).
          */
         post: operations["trigger_run_runs_post"];
         delete?: never;
@@ -1719,7 +1771,20 @@ export interface paths {
         get: operations["users_current_user_users_me_get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete my own account and everything I own
+         * @description Hard-delete the caller's account (#1093).
+         *
+         *     Aborts the caller's active runs, then removes their runs (with node logs,
+         *     output chunks, snapshots and checkpoints), batch runs, pipelines, agents,
+         *     projects, API tokens, OAuth links and interaction log rows children-first,
+         *     then the user row. One ``user.self_deleted`` audit event records the counts.
+         *
+         *     A superuser can't delete itself here (``409``): losing the last admin
+         *     would lock the instance; demote the account first. Mounted before the
+         *     fastapi-users router so ``/users/me`` never reaches ``/users/{id}``.
+         */
+        delete: operations["delete_me_users_me_delete"];
         options?: never;
         head?: never;
         /** Users:Patch Current User */
@@ -2712,6 +2777,11 @@ export interface components {
             name: string;
             /** Nodes */
             nodes: number;
+            /**
+             * Package Dir
+             * @description Where the generator wrote the package on disk (its JSON ``package_dir``). A public front-end passes it back on import as ``X-DAP-Package-Dir`` so the daily cleanup can remove it when the visitor pipeline expires.
+             */
+            package_dir?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -3284,6 +3354,18 @@ export interface components {
              */
             schema_version: "pipeline-export/1" | "pipeline-export/2";
         };
+        /**
+         * PipelineKeepResponse
+         * @description Response of ``POST /pipelines/{id}/keep``: the visitor pipeline no longer expires.
+         */
+        PipelineKeepResponse: {
+            /** Expires At */
+            expires_at: string | null;
+            /** Id */
+            id: string;
+            /** Kept */
+            kept: boolean;
+        };
         /** PipelineNode */
         "PipelineNode-Input": {
             /** Agent Id */
@@ -3791,6 +3873,36 @@ export interface components {
             project_id?: string | null;
         };
         /**
+         * SmokeCleanupRequest
+         * @description Body of ``POST /admin/smoke-cleanup``.
+         */
+        SmokeCleanupRequest: {
+            /**
+             * Dry Run
+             * @description Count only; delete nothing.
+             * @default true
+             */
+            dry_run: boolean;
+            /**
+             * Email Prefix
+             * @description Users whose email starts with this prefix AND ends in @example.com are removed with everything they own. At least 6 characters.
+             * @example dap-smoke-
+             */
+            email_prefix: string;
+        };
+        /**
+         * SmokeCleanupResponse
+         * @description Rows removed (or, with ``dry_run``, that would be removed) per table.
+         */
+        SmokeCleanupResponse: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Dry Run */
+            dry_run: boolean;
+        };
+        /**
          * StateSnapshot
          * @description Snapshot stanu po wykonaniu konkretnego node'a.
          */
@@ -3993,6 +4105,39 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    smoke_cleanup_admin_smoke_cleanup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SmokeCleanupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SmokeCleanupResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_agents_agents_get: {
         parameters: {
             query?: {
@@ -5131,7 +5276,10 @@ export interface operations {
     import_pipeline_pipelines_import_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Visitor-scoped imports only: the generator's package_dir, removed with the pipeline when it expires. Ignored otherwise. */
+                "X-DAP-Package-Dir"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -5376,6 +5524,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PipelineExport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    keep_pipeline_pipelines__pipeline_id__keep_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pipeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineKeepResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6729,6 +6908,24 @@ export interface operations {
             };
             /** @description Missing token or inactive user. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_me_users_me_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };

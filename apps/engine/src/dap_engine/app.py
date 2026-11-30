@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import sys
@@ -19,10 +20,12 @@ from psycopg import AsyncConnection
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from dap_engine.api.admin_smoke import router as admin_smoke_router
 from dap_engine.api.agents import router as agents_router
 from dap_engine.api.assistant import router as assistant_router
 from dap_engine.api.health import router as health_router
 from dap_engine.api.interactions import router as interactions_router
+from dap_engine.api.pipeline_generator import generator_out_dir
 from dap_engine.api.pipelines import router as pipelines_router
 from dap_engine.api.projects import router as projects_router
 from dap_engine.api.runs import router as runs_router
@@ -65,6 +68,10 @@ from dap_engine.persistence.db import (
     pg_conn_string,
     redact_database_url,
 )
+from dap_engine.persistence.generated_cleanup import (
+    delete_run_checkpoints,
+    run_generated_cleanup,
+)
 from dap_engine.persistence.interaction_log import purge_interactions
 from dap_engine.version import __version__
 
@@ -88,6 +95,9 @@ __all__ = [
 ]
 
 logger = logging.getLogger("dap.engine")
+
+# Expired public visitor pipelines are swept once a day (#1096).
+GENERATED_CLEANUP_INTERVAL_SECONDS = 24 * 60 * 60
 
 
 @asynccontextmanager
@@ -309,10 +319,32 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:  # noqa: PLR0915
             app.state.async_session_factory = async_session_factory
             app.state.auth_async_engine = auth_async_engine
 
+            # Daily cleanup of expired public visitor pipelines (#1096): one
+            # sweep at startup, then every 24 h. Best-effort like the
+            # interaction-log purge above: a failed sweep is logged and the
+            # next one retries.
+            generator_out = generator_out_dir(cfg.server.pipeline_generator_command)
+
+            async def _generated_cleanup_loop() -> None:
+                while True:
+                    try:
+                        result = await asyncio.to_thread(
+                            run_generated_cleanup, session_factory, out_dir=generator_out
+                        )
+                        await delete_run_checkpoints(checkpointer, result.run_ids)
+                    except Exception:
+                        logger.exception("generated_cleanup sweep failed; retrying next day")
+                    await asyncio.sleep(GENERATED_CLEANUP_INTERVAL_SECONDS)
+
+            cleanup_task = asyncio.create_task(_generated_cleanup_loop())
+
             logger.info("dap-engine started — dialect=%s db=%s", dialect, db_label)
             try:
                 yield
             finally:
+                cleanup_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await cleanup_task
                 cancelled = await run_registry.shutdown(timeout=5.0)
                 if cancelled:
                     logger.info("aborted %d running run(s) on shutdown", len(cancelled))
@@ -385,16 +417,19 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:  # noqa: PLR0915
         prefix="/auth",
         tags=["auth"],
     )
+    # Admin-only list endpoint that fastapi-users doesn't ship (#301,
+    # sub-C2) plus ``DELETE /users/me`` (#1093). Same ``/users`` prefix as
+    # the fastapi-users router and mounted BEFORE it: FastAPI matches in
+    # order, so ``DELETE /users/me`` must land here before
+    # ``DELETE /users/{id}`` would swallow it.
+    app.include_router(admin_users_router)
     app.include_router(
         fastapi_users.get_users_router(UserRead, UserUpdate),
         prefix="/users",
         tags=["users"],
     )
-    # Admin-only list endpoint that fastapi-users doesn't ship (#301,
-    # sub-C2). Same ``/users`` prefix as the fastapi-users router —
-    # FastAPI dispatches by exact path so ``GET /users`` lands here
-    # and ``GET /users/{id}`` keeps its fastapi-users handler.
-    app.include_router(admin_users_router)
+    # Release-smoke sweep (#1093), superuser only.
+    app.include_router(admin_smoke_router)
 
     # API tokens (CLI / scripts) — JWT-only management surface; the
     # tokens themselves authenticate any other route via the api-token

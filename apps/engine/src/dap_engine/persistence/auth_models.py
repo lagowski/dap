@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi_users.db import SQLAlchemyBaseOAuthAccountTableUUID, SQLAlchemyBaseUserTableUUID
 from fastapi_users_db_sqlalchemy.generics import GUID
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, String, false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 
@@ -55,6 +55,12 @@ class UserORM(SQLAlchemyBaseUserTableUUID, Base):
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A public front-end's service account (#1096): only its tokens may send
+    # the ``X-DAP-Visitor`` headers that scope pipelines to one visitor
+    # session. Set by the operator in the database; never self-service.
+    public_service: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     # Linked OAuth identities. Eager-loaded ("joined") because fastapi-users'
     # SQLAlchemyUserDatabase reads this list on every login lookup; lazy

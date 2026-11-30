@@ -40,6 +40,7 @@ from dap_engine.api.schemas import (
     ValidateEnvRequest,
     ValidateEnvResponse,
 )
+from dap_engine.api.visitor_scope import VisitorScope, get_visitor_scope
 from dap_engine.auth.users import current_active_user
 from dap_engine.contracts import ProjectCreate, ProjectUpdate, RunCreateRequest
 from dap_engine.execution import RunRegistry
@@ -652,6 +653,7 @@ async def trigger_project_run(
     checkpointer: BaseCheckpointSaver[Any] = Depends(get_checkpointer),
     config: EngineConfig = Depends(get_engine_config),
     user: UserORM = Depends(current_active_user),
+    scope: VisitorScope | None = Depends(get_visitor_scope),
 ) -> Run:
     """Trigger the project's bound pipeline for a given workflow kind (#66).
 
@@ -714,4 +716,5 @@ async def trigger_project_run(
         checkpointer=checkpointer,
         config=config,
         user=user,
+        scope=scope,
     )

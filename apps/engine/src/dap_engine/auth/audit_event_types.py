@@ -47,6 +47,9 @@ AuditEventType = Literal[
     # key. Never carries the value, only the event + actor.
     "user.password_changed",
     "user.deleted",
+    # Hard self-delete via ``DELETE /users/me`` (#1093); event_data has
+    # the per-table counts of removed rows.
+    "user.self_deleted",
     # ------------------------------------------------------------------
     # OAuth — link side. Triggered by our ``oauth_callback`` override
     # when a NEW OAuth provider account is associated with a user
@@ -91,6 +94,8 @@ AuditEventType = Literal[
     "pipeline.generated",
     # Prompt-box viability check (#1083): verdict only, never the prompt.
     "pipeline.generate_checked",
+    # A logged-in visitor kept a generated pipeline: it stops expiring (#1096).
+    "pipeline.kept",
     "project.created",
     "project.updated",
     "project.archived",
@@ -103,6 +108,9 @@ AuditEventType = Literal[
     # all its children (logs, snapshots, output chunks). ``event_data``
     # carries ``run_id``.
     "run.deleted",
+    # Release-smoke sweep (#1093): POST /admin/smoke-cleanup removed the
+    # matched throwaway users and orphans; event_data has prefix + counts.
+    "admin.smoke_cleanup",
     # Config assistant chat turn (#689). event_data carries non-content
     # metadata only (grounded flag, turn count) — never the message text.
     "assistant.chat",

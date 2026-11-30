@@ -26,6 +26,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from pathlib import Path
 from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -59,6 +60,14 @@ class GeneratedPipeline(BaseModel):
     nodes: int
     bundle: dict[str, Any] = Field(
         description="pipeline-export envelope; POST it to /pipelines/import as-is."
+    )
+    package_dir: str | None = Field(
+        default=None,
+        description=(
+            "Where the generator wrote the package on disk (its JSON ``package_dir``). "
+            "A public front-end passes it back on import as ``X-DAP-Package-Dir`` so "
+            "the daily cleanup can remove it when the visitor pipeline expires."
+        ),
     )
 
 
@@ -126,8 +135,30 @@ def run_generator(command: list[str] | None, prompt: str, timeout_s: float) -> G
     nodes = out.get("nodes")
     if not isinstance(nodes, int):
         nodes = len(parsed.pipeline.nodes)
+    package_dir = out.get("package_dir")
+    if not isinstance(package_dir, str) or not package_dir.strip():
+        package_dir = None
     logger.info("generated pipeline %r (%d nodes)", name, nodes)
-    return GeneratedPipeline(name=name, nodes=nodes, bundle=bundle)
+    return GeneratedPipeline(name=name, nodes=nodes, bundle=bundle, package_dir=package_dir)
+
+
+def generator_out_dir(command: list[str] | None) -> Path | None:
+    """The generator's ``--out <dir>`` (or ``--out=<dir>``), resolved; ``None`` if absent.
+
+    The daily cleanup of expired visitor pipelines deletes a package dir only
+    when it is inside this directory (#1096).
+    """
+    if not command:
+        return None
+    for i, arg in enumerate(command):
+        value: str | None = None
+        if arg == "--out" and i + 1 < len(command):
+            value = command[i + 1]
+        elif arg.startswith("--out="):
+            value = arg.split("=", 1)[1]
+        if value:
+            return Path(value).expanduser().resolve()
+    return None
 
 
 # ---------------------------------------------------------------------------
