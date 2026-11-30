@@ -1,0 +1,167 @@
+name: dap-run image
+
+# "Run it yourself" image (#1094): docker/dap-run/Dockerfile layered on the
+# all-in-one DAP image of the same version.
+#
+# - Pull requests that touch it: build the base + dap-run for amd64, run
+#   tests/test_dap_run_image.py against it (a sample bundle from examples/, a
+#   stub provider, an internal network with no route out), report the size.
+# - After the Release workflow pushed ghcr.io/<owner>/dap:<version>: build
+#   dap-run for linux/amd64 + linux/arm64 FROM that tag and push
+#   ghcr.io/<owner>/dap-run:<version> (+ :latest for a stable version).
+#   workflow_run, not `release: published`: the Release workflow creates the
+#   GitHub Release with GITHUB_TOKEN, and such events trigger no workflow.
+# - workflow_dispatch republishes one version by hand.
+
+on:
+  pull_request:
+    branches: [develop, main, "feature/**", "sprint/**"]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker/dap-run/**
+      - examples/run-it-yourself/**
+      - tests/test_dap_run_image.py
+      - .github/workflows/dap-run-image.yml
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published DAP version to build dap-run from (e.g. 0.4.0)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dap-run-image-${{ github.event.pull_request.number || github.event.workflow_run.head_branch || inputs.version }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: dap-run image (build + test)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the base image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: dap-base:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Plain `docker build`, not buildx: the buildx builder above runs in its
+      # own container and cannot see dap-base:ci in the local daemon (it tries
+      # to pull docker.io/library/dap-base and is denied). The daemon's own
+      # builder resolves the loaded base image locally.
+      - name: Build dap-run on that base
+        run: |
+          set -euo pipefail
+          docker build \
+            --file docker/dap-run/Dockerfile \
+            --build-arg DAP_BASE_IMAGE=dap-base:ci \
+            --tag dap-run:ci \
+            .
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.8.15"
+
+      - name: Pin Python from .python-version
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+
+      - name: Run test_dap_run_image (a skip is a failure here)
+        env:
+          DAP_RUN_IMAGE: dap-run:ci
+          DAP_RUN_REQUIRE: "1"
+        run: |
+          set -euo pipefail
+          uv sync --all-packages --frozen
+          uv run pytest -q -rs tests/test_dap_run_image.py
+
+      - name: Report the image size
+        if: always()
+        run: |
+          set -euo pipefail
+          size=$(docker image inspect dap-run:ci --format '{{.Size}}' 2>/dev/null || echo 0)
+          echo "dap-run image size: $((size / 1024 / 1024)) MiB (uncompressed, linux/amd64)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: dap-run image (publish amd64 + arm64)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Resolve the version
+        id: version
+        env:
+          TAG: ${{ github.event.workflow_run.head_branch }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${INPUT:-${TAG#v}}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad version: $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build + push multi-platform dap-run
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/dap-run/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: DAP_BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/dap:${{ steps.version.outputs.version }}
+          tags: ghcr.io/${{ github.repository_owner }}/dap-run:${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Tag latest for a stable version
+        if: ${{ !contains(steps.version.outputs.version, '-') }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${{ github.repository_owner }}/dap-run"
+          docker buildx imagetools create --tag "$repo:latest" "$repo:${{ steps.version.outputs.version }}"
+
+      - name: Report the image size
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${{ github.repository_owner }}/dap-run:${{ steps.version.outputs.version }}"
+          docker buildx imagetools inspect "$repo" --format '{{json .Manifest}}' | tee -a "$GITHUB_STEP_SUMMARY"
