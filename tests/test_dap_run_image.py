@@ -52,8 +52,10 @@ REPLY = {{
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("content-length") or 0))
+        # The SDK sends the key as x-api-key or as "Authorization: Bearer <key>".
+        bearer = (self.headers.get("authorization") or "").removeprefix("Bearer ")
         print(json.dumps({{"method": "POST", "path": self.path,
-                          "api_key": self.headers.get("x-api-key")}}), flush=True)
+                          "api_key": self.headers.get("x-api-key") or bearer or None}}), flush=True)
         ok = self.path.startswith("/v1/messages")
         body = json.dumps(REPLY if ok else {{"error": "unexpected"}}).encode()
         self.send_response(200 if ok else 404)
@@ -255,7 +257,12 @@ def test_dap_run_image(sandbox: dict[str, str]) -> None:
         timeout=180,
     )  # fmt: skip
     result = json.loads(driven.stdout.strip().splitlines()[-1])
-    assert result["run"]["final_status"] == "success", json.dumps(result["nodes"])[:2000]
+    why = {
+        "nodes": result["nodes"],
+        "failure_reason": result["run"].get("failure_reason"),
+        "verification": [result["state"].get(k) for k in ("verification_status", "verification_reason")],
+    }
+    assert result["run"]["final_status"] == "success", json.dumps(why)[:2000]
     assert result["state"]["implementation_notes"] == STUB_SUMMARY
 
     # Every outbound call went to the configured provider, with the user's key.

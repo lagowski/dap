@@ -31,7 +31,8 @@
     "defaults": {
       "max_attempts": 1,
       "budget_limit_usd": 0.05,
-      "approval_required_nodes": []
+      "approval_required_nodes": [],
+      "requires_terminal_final_status": false
     }
   },
   "bundled_agents": {
@@ -44,7 +45,7 @@
         "model_id": "claude-haiku-4-5",
         "max_tokens": 512
       },
-      "prompt_template": "<agent_prompt version=\"1\">\n  <role>{{ role }}</role>\n  <task>\n    Summarise the text in <description> in one short paragraph.\n    Reply with ONE block: <output>{\"implementation_notes\": \"<the summary>\"}</output>\n  </task>\n  <description>{{ description or \"DAP runs agent pipelines you can read, version and replay.\" }}</description>\n</agent_prompt>",
+      "prompt_template": "<agent_prompt version=\"1\">\n  <role>{{ role }}</role>\n  <task>\n    Summarise the description below in one short paragraph.\n    Reply with ONE block: &lt;output&gt;{\"implementation_notes\": \"the summary\"}&lt;/output&gt;\n  </task>\n  <description>{{ description or \"DAP runs agent pipelines you can read, version and replay.\" }}</description>\n</agent_prompt>",
       "input_schema": [],
       "output_schema": [
         "implementation_notes"
