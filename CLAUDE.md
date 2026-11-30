@@ -130,5 +130,3 @@ Deploy: tagged releases (PyPI, GHCR, GitHub Release) go through `.github/workflo
   (tagged releases), `docs/dependency-updates.md` (Dependabot), `docs/architecture.md` (packages, state, run
   lifecycle), `docs/runtimes.md` (the 9 adapters), `DEPLOYMENT.md` and `docs/self-hosting.md` (installs).
 - `e2e/COVERAGE.md` (what the Playwright suite covers), `CHANGELOG.md` (what changed), @README.md.
-- Skill added: CI Failure Responder (cortex pipeline) (2026-11-27): for A failed CI run gets a deterministic
-  verdict (infra / flaky / code / unknown) and an action: rerun, an issue with the evidence, or a fix brief.
