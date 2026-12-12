@@ -18,12 +18,26 @@ WORKFLOWS = Path(__file__).parents[2] / ".github" / "workflows"
 WORKFLOWS_RUNNING_PIP_AUDIT = {"ci.yml", "cve-scan.yml"}
 
 
+# A `run:` value is the rest of the line, or a folded/literal block (`>-`, `|`) of deeper lines.
+_RUN = re.compile(
+    r"^(?P<indent>[ \t]*)(?:- )?run:[ \t]*(?P<head>.*)\n"
+    r"(?P<body>(?:(?P=indent)[ \t]+.*\n|[ \t]*\n)*)",
+    re.M,
+)
+
+
 def _pip_audit_runs() -> dict[str, list[str]]:
-    runs = {
-        workflow.name: re.findall(r"^\s*run:.*\bpip-audit\b.*$", workflow.read_text(), re.M)
-        for workflow in WORKFLOWS.glob("*.yml")
-    }
-    return {name: lines for name, lines in runs.items() if lines}
+    """Each workflow's pip-audit `run` commands, a block joined into one line."""
+    runs: dict[str, list[str]] = {}
+    for workflow in WORKFLOWS.glob("*.yml"):
+        lines = [
+            " ".join(f"{m['head']} {m['body']}".split())
+            for m in _RUN.finditer(workflow.read_text())
+            if re.search(r"\bpip-audit\b", f"{m['head']} {m['body']}")
+        ]
+        if lines:
+            runs[workflow.name] = lines
+    return runs
 
 
 def test_pip_audit_runs_in_the_expected_workflows() -> None:
