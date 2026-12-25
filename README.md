@@ -18,9 +18,9 @@
 
 ## Demo
 
-<p align="center"><img alt="DAP dashboard: import the example pipeline, run it, the run pauses at the human approval gate" src="docs/images/demo.gif" width="900"></p>
+<p align="center"><img alt="DAP dashboard: the pipelines list, the example pipeline in the designer, a run paused at the human approval gate, then the finished run" src="docs/images/demo.gif" width="900"></p>
 
-<sub>Screenshots of the real dashboard running the example python-func pipeline from <code>examples/</code> on local SQLite.</sub>
+<sub>Screenshots of the real dashboard running the example python-func pipeline from <code>examples/</code> on local SQLite, with demo data only.</sub>
 
 ## How it works
 
@@ -29,6 +29,12 @@
 The dashboard and CLI talk REST to the FastAPI engine. LangGraph walks the versioned DAG and picks every next node;
 each node renders a Jinja to XML prompt and hands it to one runtime adapter. Approval gates interrupt the run until a
 human approves, and every step is stored in SQLite or Postgres.
+
+### What happens when a run starts
+
+<p align="center"><img alt="One run in six steps: request, pick the node, render the prompt, run one adapter, write back, then the next node, a pause at a gate, or the end" src="docs/images/run-lifecycle.png" width="100%"></p>
+
+<sub>A run is a loop over steps 2 to 6; the pipeline's edges, not a model, decide each next node.</sub>
 
 > **Project status:** active development. The latest tagged release is **v0.4.2** (on PyPI as
 > `dap-cli` and on GHCR as `ghcr.io/lagowski/dap`); `develop` is well ahead of that tag (see
@@ -43,28 +49,37 @@ DAP is a self-hostable, multi-user system for building and running **determinist
 pipelines**. A pipeline is a versioned DAG of agents. Each agent renders a Jinja → XML
 prompt and sends it to a runtime adapter: the Anthropic, OpenAI, Gemini, GLM or OpenRouter
 SDKs; the claude-code, gemini-cli, codex or aider CLIs; GitHub operations; plain bash; an
-in-process Python function; or HTTP. Execution runs on LangGraph with pause, resume, abort,
+in-process Python function; HTTP; or an `agent` node that runs a tool loop over the other runtimes. Execution runs on LangGraph with pause, resume, abort,
 retry and skip, live progress for each node, and human approval gates. The design is
 anti-emergent: the state machine decides what runs next, never the model.
 
-## Visuals
+## The dashboard
 
-### How the parts fit together
+<p align="center"><img alt="Pipelines page of the DAP dashboard listing two imported pipelines with their node counts and versions" src="docs/images/ui-pipelines.png" width="100%"></p>
 
-```mermaid
-flowchart LR
-  user([Browser]) --> dash["apps/dashboard<br/>Next.js :3000"]
-  cli["apps/cli<br/>dap"] -->|REST + API token| engine
-  dash -->|REST| engine["apps/engine<br/>FastAPI + LangGraph :7333"]
-  engine --> db[("SQLite .dap/state.db<br/>or PostgreSQL")]
-  engine --> dsl["packages/prompt-dsl<br/>Jinja → XML"]
-  engine --> rt["packages/runtimes<br/>10 adapters"]
-  rt --> sdk["api-call: Anthropic / OpenAI / Gemini / GLM / OpenRouter"]
-  rt --> clis["claude-code / gemini-cli / codex / aider"]
-  rt --> other["github / bash / python-func / http"]
-  types["packages/types<br/>shared Pydantic models"] -.-> engine
-  types -.-> rt
-```
+<sub>Pipelines: import a bundle or design one, then run it.</sub>
+
+<p align="center"><img alt="The pipeline designer showing the three-node example pipeline greet, shout and gate, with the agent list on the left and the inspector on the right" src="docs/images/ui-designer.png" width="100%"></p>
+
+<sub>Designer: drag agents onto the graph and wire the edges; every node is one agent on one runtime.</sub>
+
+<p align="center"><img alt="A run in progress: greet and shout have finished and the run is paused at the gate node with an Abort button" src="docs/images/ui-run-gate.png" width="100%"></p>
+
+<sub>Run view: per-node status as it happens; the run waits at the gate until a person approves.</sub>
+
+<p align="center"><img alt="The same run after approval, with every node green and the run status success" src="docs/images/ui-run-done.png" width="100%"></p>
+
+<sub>After approval the run finishes; each node keeps its prompt, output, tokens and cost.</sub>
+
+<p align="center"><img alt="Agents page listing the agents behind the example pipelines with their role and runtime" src="docs/images/ui-agents.png" width="100%"></p>
+
+<sub>Agents: a runtime plus a prompt template, schemas and a role, versioned and reusable across pipelines.</sub>
+
+## Repository map
+
+<p align="center"><img alt="Map of the repository: dashboard and CLI call the engine, which uses prompt-dsl, the database package and the runtimes; shared types; tests, examples and docs" src="docs/images/repo-map.png" width="100%"></p>
+
+<sub>Which folder does what; the engine is the only part that decides what runs next.</sub>
 
 ## Installation
 
@@ -115,14 +130,14 @@ git clone https://github.com/lagowski/dap && cd dap
 
 1. Checks the Python, uv, Node and pnpm versions. A missing or too-old tool fails with a
    one-line install hint.
-2. Copies `.env.example` to `.env.local` if `.env.local` doesn't exist. `.env.local` is
+2. Copies `.env.example` to `.env.local` if `.env.local` doesn't exist. `.env.local` is <!-- docs-lint: allow internal-host -->
    gitignored, so your provider keys stay local.
 3. Runs `uv sync --all-packages`, which installs the Python deps for the engine, runtimes,
    types, prompt-dsl and CLI.
 4. Runs `pnpm install` in `apps/dashboard`.
 5. Turns on `.githooks/pre-push`, which blocks accidental pushes to `main` and `develop`.
 
-When it finishes, edit `.env.local` and add at least one provider key (see
+When it finishes, edit `.env.local` and add at least one provider key (see <!-- docs-lint: allow internal-host -->
 [Configuration](#configuration)).
 
 ### Upgrading from 0.0.1
@@ -150,7 +165,7 @@ To run each side in its own terminal (useful when debugging one of them):
 ```bash
 # 1. Backend: engine + CLI + runtimes
 uv sync --all-packages
-set -a; source .env.local; set +a
+set -a; source .env.local; set +a  # docs-lint: allow internal-host
 uv run dap-engine                         # binds 127.0.0.1:7333
 
 # 2. Dashboard, in a second terminal
@@ -190,7 +205,7 @@ How the nodes are written: [`docs/python-func-pipelines.md`](docs/python-func-pi
 you import it you need:
 
 - `gh auth login` on the host (its `bash` nodes run `gh`),
-- `GLM_API_KEY` in `.env.local` (its two `api-call` nodes use GLM), then restart the engine,
+- `GLM_API_KEY` in `.env.local` (its two `api-call` nodes use GLM), then restart the engine, <!-- docs-lint: allow internal-host -->
 - a `docs/PRD.md` in the repo the engine is started from.
 
 Import it the same way. The engine creates the bundled agents (one bash, two GLM api-call,
@@ -208,7 +223,8 @@ An agent is a runtime plus a prompt template, input/output schemas and a role; a
 wires agents into a DAG in the React Flow designer (`/pipelines/new`), with conditional
 edges, retry loops, approval gates and fallback chains. Every node execution is logged with
 its exact prompt, output, tokens and cost. From a terminal, `dap project run`, `approve`,
-`reject` and `state` drive a run.
+`reject` and `state` drive a run, `dap pipeline run` runs a bundle file to the end, and `dap mcp` serves
+pipelines as MCP tools.
 
 - [docs/usage.md](docs/usage.md): agents (test panel, render preview, archive, versions),
   pipelines (designer, running, approval gates) and logs.
@@ -233,7 +249,7 @@ The full copy-paste workflow, inputs, project-context file and the local CLI
 ## Configuration
 
 The engine reads its settings from the process environment at startup only, so restart it
-after a change. `scripts/dev` loads `.env.local`; [`.env.example`](.env.example) has the
+after a change. `scripts/dev` loads `.env.local`; [`.env.example`](.env.example) has the <!-- docs-lint: allow internal-host -->
 commented template. To start you need one provider key for the providers you call
 (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GLM_API_KEY` or
 `OPENROUTER_API_KEY`), and `DAP_AUTH_JWT_SECRET` for anything that restarts or has more than
@@ -247,7 +263,7 @@ explains the production settings.
 apps/
   engine/      FastAPI + LangGraph + SQLAlchemy + Alembic: runs pipelines, serves the REST API
   dashboard/   Next.js 16 + React 19 + React Flow + TanStack Query: designer and run viewer
-  cli/         Typer CLI `dap` (init, start, stop, status, project run/approve/reject/state)
+  cli/         Typer CLI `dap` (init, start, stop, status, demo, mcp, pipeline, project)
 packages/
   types/                Shared Pydantic types (Agent, Pipeline, Run, PipelineState, RuntimeTask)
   runtimes/             The 10 runtime adapters (api-call has 5 built-in providers + openai-compat)
@@ -356,7 +372,7 @@ npx playwright test --project=app
 
 DAP is released under the [MIT License](LICENSE).
 
-Copyright © 2026 **Rafał Łagowski** ([LinkedIn](https://www.linkedin.com/in/rafallagowski/)) and **Daniel Łagowski** ([LinkedIn](https://www.linkedin.com/in/daniellagowski/)).
+Copyright © 2026 **Rafał Łagowski** ([LinkedIn](https://www.linkedin.com/in/rafallagowski/)) and **Daniel Łagowski** ([LinkedIn](https://www.linkedin.com/in/daniellagowski/)). <!-- docs-lint: allow private-name -->
 
 MIT is permissive: you may use, copy, modify and distribute the software freely, **but the
 copyright and permission notice above must be kept in all copies or substantial portions of
